@@ -10,6 +10,7 @@ import { ConversationService } from '../conversationService.js';
 import { getPool } from '../../db/pool.js';
 import { QuotaService } from '../quotaService.js';
 import { config } from '../../config/index.js';
+import { getStorageAdapter } from '../storage/storageAdapter.js';
 
 let imageWorker = null;
 let isProcessingInMemory = false;
@@ -20,48 +21,87 @@ let bootListenerAttached = false;
  */
 async function processImageJob(job) {
   const { prompt, negativePrompt, width, height, steps, cfg, userId, conversationId } = job.data;
-  console.log(`[Image Worker] Starting Image Generation (Job ${job.id}): "${prompt}"`);
+  const jobId = String(job.id);
+  const pool = getPool();
+  console.log(`[Image Worker] Starting Image Generation (Job ${jobId}): "${prompt}"`);
 
-  const result = await generateComfyUIImage(
-    {
-      prompt,
-      negativePrompt,
-      width: width || 512,
-      height: height || 512,
-      steps: steps || 20,
-      cfg: cfg || 7.0
-    },
-    (progress) => {
-      if (job.updateProgress) {
-        job.updateProgress(progress).catch(() => {});
+  await pool.query(
+    `UPDATE image_jobs SET status = 'PROCESSING' WHERE id = ?`,
+    [jobId]
+  ).catch((err) => {
+    console.warn('[Image Worker] Could not mark job PROCESSING:', err.message);
+  });
+
+  let result;
+  try {
+    result = await generateComfyUIImage(
+      {
+        prompt,
+        negativePrompt,
+        width: width || 512,
+        height: height || 512,
+        steps: steps || 20,
+        cfg: cfg || 7.0
+      },
+      (progress) => {
+        if (job.updateProgress) {
+          job.updateProgress(progress).catch(() => {});
+        }
       }
-    }
-  );
+    );
+  } catch (genErr) {
+    await pool.query(
+      `UPDATE image_jobs SET status = 'FAILED', error_message = ?, retry_count = retry_count + 1 WHERE id = ?`,
+      [String(genErr?.message || 'Image generation failed').slice(0, 1000), jobId]
+    ).catch(() => {});
+    throw genErr;
+  }
 
   if (userId) {
     try {
       await QuotaService.consumeQuota(userId, 'chat', 1, {
-        idempotencyKey: `img_${job.id}`,
-        details: { jobId: job.id, promptId: result.promptId }
+        idempotencyKey: `img_${jobId}`,
+        details: { jobId, promptId: result.promptId }
       });
     } catch (qErr) {
       console.warn('[Image Worker] Quota usage recording notice:', qErr.message);
     }
 
+    const uploadsDir = path.resolve(config.upload?.dir || 'uploads', 'generated');
+    const safeName = path.basename(result.filename);
+    const localFilePath = path.join(uploadsDir, safeName);
+
+    let uploaded = null;
     try {
-      const uploadsDir = path.resolve(config.upload?.dir || 'uploads', 'generated');
-      const safeName = path.basename(result.filename);
-      const sidecarPath = path.join(uploadsDir, `${safeName}.meta.json`);
-      fs.writeFileSync(
-        sidecarPath,
-        JSON.stringify({ userId, promptId: result.promptId, filename: safeName, createdAt: new Date().toISOString() })
-      );
-    } catch (metaErr) {
-      console.warn('[Image Worker] Could not write image sidecar metadata:', metaErr.message);
+      const storage = getStorageAdapter({ provider: 'cloudinary' });
+      uploaded = await storage.upload(safeName, localFilePath, 'image/png');
+    } catch (uploadErr) {
+      await pool.query(
+        `UPDATE image_jobs SET status = 'FAILED', error_message = ?, retry_count = retry_count + 1 WHERE id = ?`,
+        [String(uploadErr?.message || 'Cloudinary upload failed').slice(0, 1000), jobId]
+      ).catch(() => {});
+      throw uploadErr;
     }
 
     try {
-      const pool = getPool();
+      await pool.query(
+        `UPDATE image_jobs
+         SET status = 'COMPLETED',
+             output_storage_provider = ?,
+             output_storage_key = ?,
+             output_url = ?,
+             completed_at = NOW()
+         WHERE id = ?`,
+        [uploaded.provider, uploaded.key, uploaded.url, jobId]
+      );
+    } catch (dbErr) {
+      await getStorageAdapter({ provider: 'cloudinary' }).delete(uploaded.key).catch(() => {});
+      throw dbErr;
+    } finally {
+      fs.unlink(localFilePath, () => {});
+    }
+
+    try {
       const libId = `img_${crypto.randomUUID().slice(0, 12)}`;
       const meta = JSON.stringify({
         filename: result.filename,

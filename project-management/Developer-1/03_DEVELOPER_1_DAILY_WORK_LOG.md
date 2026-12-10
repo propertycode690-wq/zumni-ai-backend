@@ -174,3 +174,16 @@
   9. `TASK-029` — **PENDING**
 - **Summary:** 4 of 9 P1 tasks have implementation work completed (3 fully COMPLETED & VERIFIED: `TASK-028`, `TASK-017`, `TASK-009`; 1 PARTIALLY VERIFIED — DEFERRED: `TASK-010`; 1 DEFERRED: `TASK-008`; 4 PENDING: `TASK-011`, `TASK-013`, `TASK-027`, `TASK-029`).
 - **Next:** Proceed with `TASK-011` (or next eligible P1 task) per senior technical guidance; no commit/push performed.
+
+### Day 3 — 2026-12-10 (TASK-011 Phase 2 — Database & Shared Storage Foundation)
+- **Date:** 2026-12-10
+- **Assigned Task ID:** `TASK-011`
+- **Task Name:** Shared Storage & DB Job-State Refactor (Phase 2: Foundation)
+- **Work Actually Completed:**
+  - Created `src/db/migrations/024_job_state_and_storage_keys.sql` (`image_jobs` table + `storage_provider` / `storage_key` on `video_assets`).
+  - Created `src/services/storage/localStorageProvider.js`, `src/services/storage/s3StorageProvider.js`, and `src/services/storage/storageAdapter.js`.
+  - Created `src/tests/storageAndJobState.test.js`.
+- **Tests Performed & Actual Results:**
+  - `node --test src/tests/storageAndJobState.test.js`: `4/4` passed (`0` failed, exit code `0`, `181.8ms`).
+- **S3 Verification Status:** Unit-tested with controlled mock client; live S3 verification `BLOCKED` (no AWS/S3 credentials configured).
+- **Git Commit ID:** *(Uncommitted — per policy)*

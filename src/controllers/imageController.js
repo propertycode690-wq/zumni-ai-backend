@@ -87,6 +87,14 @@ export const ImageController = {
         cfg: cfg ? parseFloat(cfg) : 7.0
       });
 
+      // Persist authoritative job state in MySQL image_jobs
+      const pool = getPool();
+      await pool.query(
+        `INSERT IGNORE INTO image_jobs (id, user_id, prompt, model, status)
+         VALUES (?, ?, ?, ?, 'PENDING')`,
+        [String(job.id), userId, trimmedPrompt, req.body?.model || null]
+      );
+
       if (!isRedisReady()) {
         processNextInMemoryImageJob().catch((err) => {
           console.warn('[ImageController] In-memory worker error:', err.message);
@@ -207,6 +215,25 @@ export const ImageController = {
       const uploadsDir = path.resolve(config.upload?.dir || 'uploads', 'generated');
       const filePath = path.join(uploadsDir, safeFilename);
       const sidecarPath = path.join(uploadsDir, `${safeFilename}.meta.json`);
+
+      // Check MySQL image_jobs first (authoritative store)
+      const pool = getPool();
+      const [jobRows] = await pool.query(
+        `SELECT user_id, output_storage_provider, output_storage_key, output_url
+         FROM image_jobs
+         WHERE output_storage_key = ? OR output_url LIKE ?
+         LIMIT 1`,
+        [safeFilename, `%/${safeFilename}`]
+      );
+      if (jobRows && jobRows.length > 0) {
+        const dbJob = jobRows[0];
+        if (!isAdmin && dbJob.user_id !== userId) {
+          return res.status(404).json({ success: false, error: 'Generated image not found.' });
+        }
+        if (dbJob.output_storage_provider === 'cloudinary' && dbJob.output_url) {
+          return res.redirect(302, dbJob.output_url);
+        }
+      }
 
       if (!fs.existsSync(filePath)) {
         return res.status(404).json({ success: false, error: 'Generated image not found.' });
