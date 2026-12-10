@@ -42,6 +42,7 @@ import { upload } from '../middleware/uploadMiddleware.js';
 import { BrandController } from '../controllers/brandController.js';
 import { DesignController } from '../controllers/designController.js';
 import { AdminAiToolsController } from '../controllers/adminAiToolsController.js';
+import { OrganizationController } from '../controllers/organizationController.js';
 import { authMiddleware, requireAuth, requireRole } from '../middleware/authMiddleware.js';
 
 export const apiRouter = Router();
@@ -422,3 +423,11 @@ apiRouter.delete('/crm/tasks/:id', requireAuth, CrmController.checkModuleEnabled
 
 // Bestie AI CRM Copilot & Prospect Intelligence
 apiRouter.post('/crm/ai/copilot', requireAuth, CrmController.checkModuleEnabled, CrmController.copilotChat);
+
+// 15. Business Team & Access RBAC + Organization Settings (TASK-042)
+apiRouter.get('/organizations/me', requireAuth, OrganizationController.getMyOrganization);
+apiRouter.patch('/organizations/me', requireAuth, OrganizationController.updateMyOrganization);
+apiRouter.get('/organizations/me/members', requireAuth, OrganizationController.listMembers);
+apiRouter.post('/organizations/me/members', requireAuth, OrganizationController.inviteMember);
+apiRouter.patch('/organizations/me/members/:memberId', requireAuth, OrganizationController.updateMember);
+apiRouter.delete('/organizations/me/members/:memberId', requireAuth, OrganizationController.removeMember);
