@@ -130,10 +130,15 @@ describe('TASK-001: Strict Environment-Based CORS Allowlist', () => {
       'Access-Control-Request-Method': 'POST',
       'Access-Control-Request-Headers': 'Authorization, Content-Type'
     });
-    assert.ok(rejectedPreflight.status < 500, 'Rejected preflight must not cause 500 error');
+    assert.equal(rejectedPreflight.status, 403, 'Rejected preflight must return explicit 403 rejection');
     assert.equal(rejectedPreflight.headers['access-control-allow-origin'], undefined);
     assert.equal(rejectedPreflight.headers['access-control-allow-credentials'], undefined);
+    assert.equal(rejectedPreflight.headers['set-cookie'], undefined, 'Rejected preflight must not reach authMiddleware or issue guest cookies');
+    assert.equal(rejectedPreflight.headers['x-guest-session'], undefined, 'Rejected preflight must not create a guest session');
     assert.match(String(rejectedPreflight.headers['vary'] || ''), /Origin/i);
+    const rejectedBody = JSON.parse(rejectedPreflight.body);
+    assert.equal(rejectedBody.success, false);
+    assert.equal(rejectedBody.code, 'CORS_ORIGIN_DENIED');
   });
 
   it('5. allows requests without an Origin header without bypassing auth', async () => {
@@ -145,7 +150,28 @@ describe('TASK-001: Strict Environment-Based CORS Allowlist', () => {
     assert.equal(protectedRes.status, 401);
   });
 
-  it('6. in production mode, does NOT implicitly allow localhost/127.0.0.1 dev origins', async () => {
+  it('6. in development mode, allows localhost:5174 and 127.0.0.1:5174 dev origins including preflight', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.FRONTEND_URL = 'http://localhost:5173';
+    delete process.env.CORS_ALLOWED_ORIGINS;
+
+    const preflight5174 = await requestRaw(baseUrl, 'OPTIONS', '/api/auth/login', {
+      Origin: 'http://localhost:5174',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'Content-Type, Authorization'
+    });
+    assert.equal(preflight5174.status, 204);
+    assert.equal(preflight5174.headers['access-control-allow-origin'], 'http://localhost:5174');
+    assert.equal(preflight5174.headers['access-control-allow-credentials'], 'true');
+
+    const getLoopback5174 = await requestRaw(baseUrl, 'GET', '/api/auth/me', {
+      Origin: 'http://127.0.0.1:5174'
+    });
+    assert.equal(getLoopback5174.status, 200);
+    assert.equal(getLoopback5174.headers['access-control-allow-origin'], 'http://127.0.0.1:5174');
+  });
+
+  it('7. in production mode, does NOT implicitly allow localhost/127.0.0.1 dev origins (5173, 5174, 4173)', async () => {
     process.env.NODE_ENV = 'production';
     process.env.FRONTEND_URL = 'https://app.zunme.local';
     delete process.env.CORS_ALLOWED_ORIGINS;
@@ -156,11 +182,19 @@ describe('TASK-001: Strict Environment-Based CORS Allowlist', () => {
     assert.equal(prodAllowed.headers['access-control-allow-origin'], 'https://app.zunme.local');
     assert.equal(prodAllowed.headers['access-control-allow-credentials'], 'true');
 
-    const devRejected = await requestRaw(baseUrl, 'GET', '/api/auth/me', {
+    const devRejected5173 = await requestRaw(baseUrl, 'GET', '/api/auth/me', {
       Origin: 'http://localhost:5173'
     });
-    assert.equal(devRejected.headers['access-control-allow-origin'], undefined);
-    assert.equal(devRejected.headers['access-control-allow-credentials'], undefined);
+    assert.equal(devRejected5173.headers['access-control-allow-origin'], undefined);
+    assert.equal(devRejected5173.headers['access-control-allow-credentials'], undefined);
+
+    const devPreflightRejected5174 = await requestRaw(baseUrl, 'OPTIONS', '/api/auth/login', {
+      Origin: 'http://localhost:5174',
+      'Access-Control-Request-Method': 'POST'
+    });
+    assert.equal(devPreflightRejected5174.status, 403);
+    assert.equal(devPreflightRejected5174.headers['access-control-allow-origin'], undefined);
+    assert.equal(devPreflightRejected5174.headers['set-cookie'], undefined);
 
     const previewRejected = await requestRaw(baseUrl, 'GET', '/api/auth/me', {
       Origin: 'http://127.0.0.1:4173'
@@ -168,7 +202,22 @@ describe('TASK-001: Strict Environment-Based CORS Allowlist', () => {
     assert.equal(previewRejected.headers['access-control-allow-origin'], undefined);
   });
 
-  it('7. normalizes trailing slashes, whitespace, and ignores wildcard * entries', () => {
+  it('8. rejected OPTIONS preflight on /api/auth/login stops before rate-limit / auth middleware', async () => {
+    const res = await requestRaw(baseUrl, 'OPTIONS', '/api/auth/login', {
+      Origin: 'https://untrusted.origin.test',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'Content-Type'
+    });
+
+    assert.equal(res.status, 403);
+    assert.equal(res.headers['access-control-allow-origin'], undefined);
+    assert.equal(res.headers['set-cookie'], undefined);
+    assert.equal(res.headers['x-guest-session'], undefined);
+    const body = JSON.parse(res.body);
+    assert.equal(body.code, 'CORS_ORIGIN_DENIED');
+  });
+
+  it('9. normalizes trailing slashes, whitespace, and ignores wildcard * entries', () => {
     assert.equal(normalizeOrigin('  http://localhost:5173///  '), 'http://localhost:5173');
     assert.equal(normalizeOrigin('*'), '');
 

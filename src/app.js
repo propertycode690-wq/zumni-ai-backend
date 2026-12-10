@@ -60,6 +60,19 @@ export function createApp() {
     })
   );
 
+  // Terminate disallowed/unhandled OPTIONS preflights before rate limiting,
+  // authentication middleware, or guest database session creation.
+  app.use((req, res, next) => {
+    if (req.method === 'OPTIONS') {
+      return res.status(403).json({
+        success: false,
+        error: 'Origin not allowed by CORS policy.',
+        code: 'CORS_ORIGIN_DENIED'
+      });
+    }
+    return next();
+  });
+
   // Body parsers
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
