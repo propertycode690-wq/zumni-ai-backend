@@ -1,0 +1,39 @@
+node_modules
+.env
+.env.*
+!.env.example
+
+# Logs, coverage & temporary files
+logs/
+*.log
+coverage/
+*.tmp
+*.temp
+.DS_Store
+
+# Local uploads
+uploads/*
+!uploads/.gitkeep
+
+# Local database dumps & backups (preserve schema migrations)
+backups/
+*.sql
+*.bak
+*.dump
+*.dump.sql
+data/*.sql
+!src/db/migrations/*.sql
+!src/db/migrations/pending/*.sql
+
+# Private keys & certificates
+*.pem
+*.key
+*.crt
+*.p12
+
+# OS & IDE temporary files
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
