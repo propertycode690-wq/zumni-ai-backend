@@ -544,3 +544,75 @@ test('Phase 3/4: VideoService.recordUsage enforces chat quota and throws 429 whe
     pool.query = origQuery;
   }
 });
+
+test('TASK-010 Gap 2: SearchController releases search quota when SearchService.search fails', async () => {
+  const { SearchController } = await import('../controllers/searchController.js');
+  const { SearchService } = await import('../services/searchService.js');
+  const { QuotaService } = await import('../services/quotaService.js');
+
+  const origConsume = QuotaService.consumeQuota;
+  const origRelease = QuotaService.releaseQuota;
+  const origSearch = SearchService.search;
+
+  let released = 0;
+  QuotaService.consumeQuota = async () => ({ duplicate: false, recordId: 'use_search_fail_1' });
+  QuotaService.releaseQuota = async () => { released += 1; };
+  SearchService.search = async () => { throw new Error('Search DB timeout'); };
+
+  let nextErr = null;
+  const req = { query: { q: 'test query' }, user: { id: 'usr_s1', isGuest: false }, headers: {} };
+  const res = {
+    statusCode: 200,
+    setHeader() {},
+    status(c) { this.statusCode = c; return this; },
+    json(p) { this.body = p; return this; }
+  };
+
+  try {
+    await SearchController.search(req, res, (err) => { nextErr = err; });
+    assert.ok(nextErr instanceof Error);
+    assert.equal(released, 1);
+  } finally {
+    QuotaService.consumeQuota = origConsume;
+    QuotaService.releaseQuota = origRelease;
+    SearchService.search = origSearch;
+  }
+});
+
+test('TASK-010 Gap 3: AttachmentController releases storage quota on 403 ownership failure', async () => {
+  const { AttachmentController } = await import('../controllers/attachmentController.js');
+  const { QuotaService } = await import('../services/quotaService.js');
+  const { getPool } = await import('../db/pool.js');
+
+  const pool = getPool();
+  const origQuery = pool.query.bind(pool);
+  const origConsume = QuotaService.consumeQuota;
+  const origRelease = QuotaService.releaseQuota;
+
+  let releasedBytes = 0;
+  QuotaService.consumeQuota = async () => ({ duplicate: false, recordId: 'use_attach_fail_1' });
+  QuotaService.releaseQuota = async (_uid, _dim, units) => { releasedBytes += units; };
+  pool.query = async () => [[{ user_id: 'other_user' }], []];
+
+  const req = {
+    body: { conversationId: 'conv_other' },
+    user: { id: 'usr_a1', isGuest: false },
+    files: [{ size: 2048, filename: 'a.txt', originalname: 'a.txt', mimetype: 'text/plain', path: '/tmp/a.txt' }],
+    headers: {}
+  };
+  const res = {
+    statusCode: 200,
+    status(c) { this.statusCode = c; return this; },
+    json(p) { this.body = p; return this; }
+  };
+
+  try {
+    await AttachmentController.uploadFiles(req, res, () => {});
+    assert.equal(res.statusCode, 403);
+    assert.equal(releasedBytes, 2048);
+  } finally {
+    pool.query = origQuery;
+    QuotaService.consumeQuota = origConsume;
+    QuotaService.releaseQuota = origRelease;
+  }
+});

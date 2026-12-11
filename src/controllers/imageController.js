@@ -55,18 +55,7 @@ export const ImageController = {
         return res.status(401).json({ success: false, error: 'Authentication required.' });
       }
 
-      if (!req.user?.isGuest) {
-        try {
-          await QuotaService.checkQuota(userId, 'chat', 1);
-        } catch (qErr) {
-          if (qErr instanceof QuotaExceededError) {
-            return res.status(429).json({ success: false, code: qErr.code, error: qErr.message, limit: qErr.limit, used: qErr.used, remaining: qErr.remaining });
-          }
-          throw qErr;
-        }
-      }
-
-      // 1. Verify ComfyUI server is reachable before queuing
+      // 1. Verify ComfyUI server is reachable before consuming quota or queuing
       const health = await checkComfyUIHealth();
       if (!health.healthy) {
         return res.status(503).json({
@@ -75,30 +64,65 @@ export const ImageController = {
         });
       }
 
-      // 2. Enqueue async image generation job (BullMQ or in-memory fallback)
-      const job = await enqueueImageJob({
-        prompt: trimmedPrompt,
-        negativePrompt,
-        conversationId: conversationId || null,
-        userId,
-        width: width ? parseInt(width, 10) : 512,
-        height: height ? parseInt(height, 10) : 512,
-        steps: steps ? parseInt(steps, 10) : 20,
-        cfg: cfg ? parseFloat(cfg) : 7.0
-      });
+      let quotaReservation = null;
+      let quotaReleased = false;
+      const releaseReservedQuota = async () => {
+        if (!quotaReservation || quotaReservation.duplicate || quotaReleased) return;
+        quotaReleased = true;
+        await QuotaService.releaseQuota(userId, 'chat', 1, { recordId: quotaReservation.recordId }).catch(() => {});
+      };
 
-      // Persist authoritative job state in MySQL image_jobs
-      const pool = getPool();
-      await pool.query(
-        `INSERT IGNORE INTO image_jobs (id, user_id, prompt, model, status)
-         VALUES (?, ?, ?, ?, 'PENDING')`,
-        [String(job.id), userId, trimmedPrompt, req.body?.model || null]
-      );
+      if (!req.user?.isGuest) {
+        try {
+          const rawKey = req.headers['idempotency-key'];
+          const idempotencyKey = rawKey ? `img:${userId}:${String(rawKey)}` : null;
+          quotaReservation = await QuotaService.consumeQuota(userId, 'chat', 1, {
+            idempotencyKey,
+            details: { endpoint: '/api/images/generate', model: req.body?.model || null }
+          });
+        } catch (qErr) {
+          if (qErr instanceof QuotaExceededError) {
+            return res.status(429).json({ success: false, code: qErr.code, error: qErr.message, limit: qErr.limit, used: qErr.used, remaining: qErr.remaining });
+          }
+          throw qErr;
+        }
+      }
 
-      if (!isRedisReady()) {
-        processNextInMemoryImageJob().catch((err) => {
-          console.warn('[ImageController] In-memory worker error:', err.message);
+      try {
+        // 2. Enqueue async image generation job (BullMQ or in-memory fallback)
+        const job = await enqueueImageJob({
+          prompt: trimmedPrompt,
+          negativePrompt,
+          conversationId: conversationId || null,
+          userId,
+          width: width ? parseInt(width, 10) : 512,
+          height: height ? parseInt(height, 10) : 512,
+          steps: steps ? parseInt(steps, 10) : 20,
+          cfg: cfg ? parseFloat(cfg) : 7.0
         });
+
+        // Persist authoritative job state in MySQL image_jobs
+        const pool = getPool();
+        await pool.query(
+          `INSERT IGNORE INTO image_jobs (id, user_id, prompt, model, status)
+           VALUES (?, ?, ?, ?, 'PENDING')`,
+          [String(job.id), userId, trimmedPrompt, req.body?.model || null]
+        );
+
+        if (!isRedisReady()) {
+          processNextInMemoryImageJob().catch((err) => {
+            console.warn('[ImageController] In-memory worker error:', err.message);
+          });
+        }
+
+        return res.status(202).json({
+          success: true,
+          jobId: String(job.id),
+          status: 'PENDING'
+        });
+      } catch (execErr) {
+        await releaseReservedQuota();
+        throw execErr;
       }
 
       return res.status(202).json({

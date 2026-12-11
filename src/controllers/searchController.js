@@ -30,9 +30,22 @@ export class SearchController {
         return res.json({ success: true, query: '', conversations: [], messages: [], totalCount: 0 });
       }
 
+      let quotaReservation = null;
+      let quotaReleased = false;
+      const releaseReservedQuota = async () => {
+        if (!quotaReservation || quotaReservation.duplicate || quotaReleased || !req.user?.id) return;
+        quotaReleased = true;
+        await QuotaService.releaseQuota(req.user.id, 'search', 1, { recordId: quotaReservation.recordId }).catch(() => {});
+      };
+
       if (req.user?.id && !req.user?.isGuest) {
         try {
-          await QuotaService.consumeQuota(req.user.id, 'search', 1, { details: { query: q.trim().slice(0, 80) } });
+          const rawKey = req.headers?.['idempotency-key'];
+          const idempotencyKey = rawKey ? `search:${req.user.id}:${String(rawKey)}` : null;
+          quotaReservation = await QuotaService.consumeQuota(req.user.id, 'search', 1, {
+            idempotencyKey,
+            details: { query: q.trim().slice(0, 80) }
+          });
         } catch (qErr) {
           if (qErr instanceof QuotaExceededError) {
             return res.status(429).json({ success: false, code: qErr.code, error: qErr.message, limit: qErr.limit, used: qErr.used, remaining: qErr.remaining });
@@ -41,13 +54,18 @@ export class SearchController {
         }
       }
 
-      const results = await SearchService.search({
-        userId: req.user.id,
-        query: q,
-        limit
-      });
+      try {
+        const results = await SearchService.search({
+          userId: req.user.id,
+          query: q,
+          limit
+        });
 
-      res.json({ success: true, ...results });
+        res.json({ success: true, ...results });
+      } catch (searchErr) {
+        await releaseReservedQuota();
+        throw searchErr;
+      }
     } catch (err) {
       next(err);
     }

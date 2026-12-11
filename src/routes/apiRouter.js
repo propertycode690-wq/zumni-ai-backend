@@ -22,6 +22,7 @@ import { UsageController } from '../controllers/usageController.js';
 import { WarehouseController } from '../controllers/warehouseController.js';
 import { CreatorController } from '../controllers/creatorController.js';
 import { SupportController } from '../controllers/supportController.js';
+import { B4bBookingController } from '../controllers/b4bBookingController.js';
 import { ReportsController } from '../controllers/reportsController.js';
 import { SeoController } from '../controllers/seoController.js';
 import { AdsController } from '../controllers/adsController.js';
@@ -280,6 +281,11 @@ apiRouter.get('/support/tickets/:id', requireAuth, SupportController.getTicket);
 apiRouter.post('/support/tickets/:id/messages', requireAuth, SupportController.addMessage);
 apiRouter.get('/admin/support/tickets', requireRole('ADMIN', 'SUPER_ADMIN'), SupportController.adminListTickets);
 apiRouter.patch('/admin/support/tickets/:id', requireRole('ADMIN', 'SUPER_ADMIN'), SupportController.adminUpdateTicket);
+
+// 7b. B4B America Bookings (TASK-041 Phase 2A)
+apiRouter.post('/b4b/bookings', requireAuth, B4bBookingController.createBooking);
+apiRouter.get('/b4b/bookings', requireAuth, B4bBookingController.listBookings);
+apiRouter.get('/b4b/bookings/:id', requireAuth, B4bBookingController.getBookingById);
 
 // 8. Admin Reports & Analytics
 apiRouter.get('/admin/reports/overview', requireRole('ADMIN', 'SUPER_ADMIN'), ReportsController.getOverview);

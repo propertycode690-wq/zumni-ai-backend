@@ -23,9 +23,20 @@ export class AttachmentController {
       }
 
       const totalBytes = req.files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+      let quotaReservation = null;
+      let quotaReleased = false;
+      const releaseReservedQuota = async () => {
+        if (!quotaReservation || quotaReservation.duplicate || quotaReleased || totalBytes <= 0) return;
+        quotaReleased = true;
+        await QuotaService.releaseQuota(req.user.id, 'storage', totalBytes, { recordId: quotaReservation.recordId }).catch(() => {});
+      };
+
       if (totalBytes > 0) {
         try {
-          await QuotaService.consumeQuota(req.user.id, 'storage', totalBytes, {
+          const rawKey = req.headers?.['idempotency-key'];
+          const idempotencyKey = rawKey ? `attach:${req.user.id}:${String(rawKey)}` : null;
+          quotaReservation = await QuotaService.consumeQuota(req.user.id, 'storage', totalBytes, {
+            idempotencyKey,
             details: { conversationId, fileCount: req.files.length }
           });
         } catch (qErr) {
@@ -36,39 +47,45 @@ export class AttachmentController {
         }
       }
 
-      const pool = getPool();
-      const [convRows] = await pool.query(
-        'SELECT user_id FROM conversations WHERE id = ?',
-        [conversationId]
-      );
+      try {
+        const pool = getPool();
+        const [convRows] = await pool.query(
+          'SELECT user_id FROM conversations WHERE id = ?',
+          [conversationId]
+        );
 
-      if (convRows.length > 0 && convRows[0].user_id !== req.user.id) {
-        return res.status(403).json({ success: false, error: 'Unauthorized: Conversation belongs to another user' });
+        if (convRows.length > 0 && convRows[0].user_id !== req.user.id) {
+          await releaseReservedQuota();
+          return res.status(403).json({ success: false, error: 'Unauthorized: Conversation belongs to another user' });
+        }
+
+        if (convRows.length === 0) {
+          await ConversationService.createConversation({
+            id: conversationId,
+            userId: req.user.id,
+            title: 'New Conversation',
+            model: config.ai.ollamaDefaultModel || 'gemma3:4b'
+          });
+        }
+
+        const attachments = [];
+        for (const file of req.files) {
+          const saved = await AttachmentService.saveAttachment({
+            conversationId,
+            filename: file.filename,
+            originalName: file.originalname,
+            mimeType: file.mimetype,
+            fileSize: file.size,
+            storagePath: file.path
+          });
+          attachments.push(saved);
+        }
+
+        res.status(201).json({ success: true, attachments });
+      } catch (uploadErr) {
+        await releaseReservedQuota();
+        throw uploadErr;
       }
-
-      if (convRows.length === 0) {
-        await ConversationService.createConversation({
-          id: conversationId,
-          userId: req.user.id,
-          title: 'New Conversation',
-          model: config.ai.ollamaDefaultModel || 'gemma3:4b'
-        });
-      }
-
-      const attachments = [];
-      for (const file of req.files) {
-        const saved = await AttachmentService.saveAttachment({
-          conversationId,
-          filename: file.filename,
-          originalName: file.originalname,
-          mimeType: file.mimetype,
-          fileSize: file.size,
-          storagePath: file.path
-        });
-        attachments.push(saved);
-      }
-
-      res.status(201).json({ success: true, attachments });
     } catch (err) {
       next(err);
     }
