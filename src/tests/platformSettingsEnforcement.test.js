@@ -310,3 +310,51 @@ test('authMiddleware: enforces session_timeout_minutes on stale JWT and accepts 
     PlatformSettingsService.invalidateCache();
   }
 });
+
+test('Maintenance mode: blocks USER/ADMIN login and public signup with 503, allows SUPER_ADMIN login', async () => {
+  const { AuthController } = await import('../controllers/authController.js');
+  PlatformSettingsService.invalidateCache();
+
+  const pool = getPool();
+  const origQuery = pool.query.bind(pool);
+  pool.query = async (sql) => {
+    if (String(sql).includes('FROM platform_settings')) {
+      return [[{ setting_key: 'maintenance_mode', setting_value: 'true' }]];
+    }
+    return [[]];
+  };
+
+  const origLogin = AuthService.login;
+  try {
+    // Public signup blocked with 503
+    const regRes = createMockRes();
+    await AuthController.register({ body: { name: 'New', email: 'new@example.com', password: 'Password123!' } }, regRes);
+    assert.equal(regRes.statusCode, 503);
+    assert.equal(regRes.body.code, 'PLATFORM_MAINTENANCE');
+
+    // USER login blocked with 503
+    AuthService.login = async () => ({ token: 'tok_u', user: { id: 'u1', role: 'USER' } });
+    const userRes = createMockRes();
+    await AuthController.login({ body: { email: 'u@example.com', password: 'pw' } }, userRes);
+    assert.equal(userRes.statusCode, 503);
+    assert.equal(userRes.body.code, 'PLATFORM_MAINTENANCE');
+
+    // ADMIN login blocked with 503
+    AuthService.login = async () => ({ token: 'tok_a', user: { id: 'a1', role: 'ADMIN' } });
+    const adminRes = createMockRes();
+    await AuthController.login({ body: { email: 'a@example.com', password: 'pw' } }, adminRes);
+    assert.equal(adminRes.statusCode, 503);
+    assert.equal(adminRes.body.code, 'PLATFORM_MAINTENANCE');
+
+    // SUPER_ADMIN login allowed with 200
+    AuthService.login = async () => ({ token: 'tok_sa', user: { id: 'sa1', role: 'SUPER_ADMIN' } });
+    const saRes = createMockRes();
+    await AuthController.login({ body: { email: 'sa@example.com', password: 'pw' } }, saRes);
+    assert.equal(saRes.statusCode, 200);
+    assert.equal(saRes.body.token, 'tok_sa');
+  } finally {
+    AuthService.login = origLogin;
+    pool.query = origQuery;
+    PlatformSettingsService.invalidateCache();
+  }
+});
