@@ -1,4 +1,5 @@
 import { AuthService } from '../services/authService.js';
+import { PlatformSettingsService } from '../services/platformSettingsService.js';
 import { getPool } from '../db/pool.js';
 import { config } from '../config/index.js';
 
@@ -9,6 +10,14 @@ export class AuthController {
    */
   static async register(req, res) {
     try {
+      const settings = await PlatformSettingsService.getSettings();
+      if (settings.maintenance_mode) {
+        return res.status(503).json({
+          success: false,
+          code: 'PLATFORM_MAINTENANCE',
+          error: 'Platform is currently undergoing scheduled maintenance. Please try again later.'
+        });
+      }
       const { name, email, password } = req.body;
       const result = await AuthService.register({ name, email, password });
       return res.status(201).json({
@@ -32,6 +41,14 @@ export class AuthController {
     try {
       const { email, password } = req.body;
       const result = await AuthService.login({ email, password });
+      const settings = await PlatformSettingsService.getSettings();
+      if (settings.maintenance_mode && String(result.user?.role || '').toUpperCase() !== 'SUPER_ADMIN') {
+        return res.status(503).json({
+          success: false,
+          code: 'PLATFORM_MAINTENANCE',
+          error: 'Platform is currently undergoing scheduled maintenance. Please try again later.'
+        });
+      }
       return res.json({
         success: true,
         message: 'Logged in successfully!',
@@ -164,6 +181,14 @@ export class AuthController {
         });
       }
       const assignedRole = dbRole;
+      const settings = await PlatformSettingsService.getSettings();
+      if (settings.maintenance_mode && assignedRole !== 'SUPER_ADMIN') {
+        return res.status(503).json({
+          success: false,
+          code: 'PLATFORM_MAINTENANCE',
+          error: 'Platform is currently undergoing scheduled maintenance. Please try again later.'
+        });
+      }
 
       const token = AuthService.generateToken({
         id: user.id,
