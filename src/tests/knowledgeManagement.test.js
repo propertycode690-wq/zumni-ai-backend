@@ -16,9 +16,17 @@ test('Kiaan AI Team Training & Knowledge Management Test Suite (Step 9)', async 
   const pool = getPool();
   const testSoftwareId = 'erp-hub';
   const testAdminUser = 'usr_admin_step9';
+  const origGetEmbedding = KnowledgePipelineService.embeddingService.getEmbedding.bind(
+    KnowledgePipelineService.embeddingService
+  );
+  KnowledgePipelineService.embeddingService.getEmbedding = async (text) => {
+    const seed = String(text || '').length % 10;
+    return Array.from({ length: 128 }, (_, i) => ((i + seed) % 7) * 0.1 + 0.01);
+  };
 
   // Cleanup any test records after tests finish
   t.after(async () => {
+    KnowledgePipelineService.embeddingService.getEmbedding = origGetEmbedding;
     try {
       await pool.query('DELETE FROM knowledge_documents WHERE upload_user = ?', [testAdminUser]);
       await pool.query('DELETE FROM knowledge_evaluations WHERE tested_by = ?', [testAdminUser]);

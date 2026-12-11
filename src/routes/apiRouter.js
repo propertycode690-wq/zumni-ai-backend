@@ -32,6 +32,7 @@ import { MerchantController } from '../controllers/merchantController.js';
 import { MailController } from '../controllers/mailController.js';
 import { ChartsAdminController } from '../controllers/chartsAdminController.js';
 import { CrmController } from '../controllers/crmController.js';
+import { CrmSyncController } from '../controllers/crmSyncController.js';
 
 import { AiGenerateController } from '../controllers/aiGenerateController.js';
 import { WordProcessorAiController } from '../controllers/wordProcessorAiController.js';
@@ -207,6 +208,9 @@ apiRouter.post('/knowledge/publish', requireAuth, KnowledgeController.publishVer
 apiRouter.post('/knowledge/rollback', requireAuth, KnowledgeController.rollbackVersion);
 apiRouter.get('/knowledge/versions', requireAuth, KnowledgeController.listVersions);
 apiRouter.get('/knowledge/audit-logs', requireAuth, KnowledgeController.listAuditLogs);
+apiRouter.get('/agents/:agentId/knowledge', requireAuth, KnowledgeController.listAgentDocuments);
+apiRouter.post('/agents/:agentId/knowledge', requireAuth, KnowledgeController.uploadAgentDocument);
+apiRouter.delete('/agents/:agentId/knowledge/:docId', requireAuth, KnowledgeController.deleteAgentDocument);
 
 // Software Integration & Deployment Platform (Step 10)
 apiRouter.get('/integration/list', requireAuth, SoftwareIntegrationController.listIntegrations);
@@ -394,6 +398,17 @@ apiRouter.post('/mail/send', requireAuth, MailController.sendMessage);
 
 // 14. CRM nErgy Enterprise Bridge (Authenticated, Multi-Tenant Isolated, Governed)
 apiRouter.get('/crm/metrics', requireAuth, CrmController.checkModuleEnabled, CrmController.getMetrics);
+
+// 8b. External CRM Sync Connections (TASK-041 Phase 2B.1)
+apiRouter.post('/crm/sync/connections', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.createConnection);
+apiRouter.get('/crm/sync/connections', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.listConnections);
+apiRouter.get('/crm/sync/connections/:id', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.getConnectionById);
+apiRouter.put('/crm/sync/connections/:id', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.updateConnection);
+apiRouter.patch('/crm/sync/connections/:id/status', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.updateConnectionStatus);
+apiRouter.get('/crm/sync/connections/:id/mappings', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.listMappings);
+apiRouter.post('/crm/sync/connections/:id/mappings', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.createMapping);
+apiRouter.put('/crm/sync/connections/:id/mappings/:mappingId', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.updateMapping);
+apiRouter.delete('/crm/sync/connections/:id/mappings/:mappingId', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.deleteMapping);
 apiRouter.get('/crm/contacts', requireAuth, CrmController.checkModuleEnabled, CrmController.getContacts);
 apiRouter.post('/crm/contacts', requireAuth, CrmController.checkModuleEnabled, CrmController.createContact);
 apiRouter.post('/crm/contacts/bulk-import', requireAuth, CrmController.checkModuleEnabled, CrmController.bulkImportContacts);

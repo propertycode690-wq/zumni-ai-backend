@@ -104,4 +104,21 @@ export const AdminAiToolsController = {
       return res.status(500).json({ success: false, error: 'Failed to update AI tool.' });
     }
   },
+
+  async assertToolEnabled({ toolId = null, format = null } = {}) {
+    if (!toolId && !format) return { enabled: true };
+    const pool = getPool();
+    const [rows] = await pool.query(
+      'SELECT id, name, format, status FROM admin_ai_tools WHERE id = ? OR format = ? LIMIT 1',
+      [toolId || '', format || '']
+    );
+    const row = rows?.[0];
+    if (row && row.status !== 'ACTIVE') {
+      const err = new Error(`AI tool "${row.name}" is currently disabled by administrator.`);
+      err.statusCode = 403;
+      err.code = 'AI_TOOL_DISABLED';
+      throw err;
+    }
+    return { enabled: true, tool: row || null };
+  }
 };

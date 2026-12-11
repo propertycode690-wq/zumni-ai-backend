@@ -10,6 +10,7 @@ import {
 } from '../services/ai/aiRequestGuard.js';
 import { PlatformSettingsService } from '../services/platformSettingsService.js';
 import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
+import { AdminAiToolsController } from './adminAiToolsController.js';
 
 export class AiGenerateController {
   /**
@@ -83,11 +84,30 @@ export class AiGenerateController {
         }
       }
 
+      const toolId = typeof req.body?.toolId === 'string' && req.body.toolId.trim() ? req.body.toolId.trim() : null;
+      const format = typeof req.body?.format === 'string' && req.body.format.trim() ? req.body.format.trim() : null;
+      if (toolId || format) {
+        try {
+          await AdminAiToolsController.assertToolEnabled({ toolId, format });
+        } catch (toolErr) {
+          if (toolErr.statusCode === 403) {
+            return res.status(403).json({ success: false, code: toolErr.code, error: toolErr.message });
+          }
+          throw toolErr;
+        }
+      }
+
       const platformSettings = await PlatformSettingsService.getSettings();
       quotaUserId = req.user?.id && !req.user?.isGuest ? req.user.id : null;
       if (quotaUserId) {
         try {
-          await QuotaService.consumeQuota(quotaUserId, 'chat', 1, { details: { endpoint: '/api/ai/generate' } });
+          await QuotaService.consumeQuota(quotaUserId, 'chat', 1, {
+            details: {
+              endpoint: '/api/ai/generate',
+              ...(toolId ? { toolId } : {}),
+              ...(format ? { format } : {})
+            }
+          });
           quotaReserved = true;
         } catch (qErr) {
           if (qErr instanceof QuotaExceededError) {

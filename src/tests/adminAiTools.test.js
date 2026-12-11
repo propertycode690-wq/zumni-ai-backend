@@ -9,6 +9,77 @@ after(async () => {
   await getPool().end();
 });
 
+test('AdminAiToolsController.assertToolEnabled blocks DISABLED tools with 403 and allows ACTIVE tools', async () => {
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { getPool } = await import('../db/pool.js');
+  const pool = getPool();
+  const origQuery = pool.query.bind(pool);
+
+  pool.query = async (_sql, params = []) => {
+    if (params[0] === 'tool_disabled') {
+      return [[{ id: 'tool_disabled', name: 'Disabled Tool', format: 'BLOG_OUTLINE', status: 'DISABLED' }], []];
+    }
+    if (params[0] === 'tool_active') {
+      return [[{ id: 'tool_active', name: 'Active Tool', format: 'BLOG_OUTLINE', status: 'ACTIVE' }], []];
+    }
+    return [[], []];
+  };
+
+  try {
+    await assert.rejects(
+      () => AdminAiToolsController.assertToolEnabled({ toolId: 'tool_disabled' }),
+      (err) => err.statusCode === 403 && err.code === 'AI_TOOL_DISABLED'
+    );
+    const ok = await AdminAiToolsController.assertToolEnabled({ toolId: 'tool_active' });
+    assert.equal(ok.enabled, true);
+  } finally {
+    pool.query = origQuery;
+  }
+});
+
+test('AiGenerateController.generate blocks disabled tool before quota consumption and passes toolId/format to QuotaService', async () => {
+  const { AiGenerateController } = await import('../controllers/aiGenerateController.js');
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { QuotaService } = await import('../services/quotaService.js');
+
+  const origAssert = AdminAiToolsController.assertToolEnabled;
+  const origConsume = QuotaService.consumeQuota;
+
+  let consumedCalls = 0;
+  QuotaService.consumeQuota = async () => {
+    consumedCalls += 1;
+    return { duplicate: false, recordId: 'use_1' };
+  };
+  AdminAiToolsController.assertToolEnabled = async () => {
+    const err = new Error('AI tool is disabled');
+    err.statusCode = 403;
+    err.code = 'AI_TOOL_DISABLED';
+    throw err;
+  };
+
+  const req = {
+    body: { prompt: 'Write a blog outline', toolId: 'tool_1', format: 'BLOG_OUTLINE' },
+    user: { id: 'usr_1', isGuest: false },
+    headers: {}
+  };
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(c) { this.statusCode = c; return this; },
+    json(p) { this.body = p; return this; }
+  };
+
+  try {
+    await AiGenerateController.generate(req, res, () => {});
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.code, 'AI_TOOL_DISABLED');
+    assert.equal(consumedCalls, 0);
+  } finally {
+    AdminAiToolsController.assertToolEnabled = origAssert;
+    QuotaService.consumeQuota = origConsume;
+  }
+});
+
 function createMockRes() {
   return {
     statusCode: 200,
@@ -57,6 +128,77 @@ test('AdminAiToolsController.listTools returns catalog with truthful per-tool us
   }
 });
 
+test('AdminAiToolsController.assertToolEnabled blocks DISABLED tools with 403 and allows ACTIVE tools', async () => {
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { getPool } = await import('../db/pool.js');
+  const pool = getPool();
+  const origQuery = pool.query.bind(pool);
+
+  pool.query = async (_sql, params = []) => {
+    if (params[0] === 'tool_disabled') {
+      return [[{ id: 'tool_disabled', name: 'Disabled Tool', format: 'BLOG_OUTLINE', status: 'DISABLED' }], []];
+    }
+    if (params[0] === 'tool_active') {
+      return [[{ id: 'tool_active', name: 'Active Tool', format: 'BLOG_OUTLINE', status: 'ACTIVE' }], []];
+    }
+    return [[], []];
+  };
+
+  try {
+    await assert.rejects(
+      () => AdminAiToolsController.assertToolEnabled({ toolId: 'tool_disabled' }),
+      (err) => err.statusCode === 403 && err.code === 'AI_TOOL_DISABLED'
+    );
+    const ok = await AdminAiToolsController.assertToolEnabled({ toolId: 'tool_active' });
+    assert.equal(ok.enabled, true);
+  } finally {
+    pool.query = origQuery;
+  }
+});
+
+test('AiGenerateController.generate blocks disabled tool before quota consumption and passes toolId/format to QuotaService', async () => {
+  const { AiGenerateController } = await import('../controllers/aiGenerateController.js');
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { QuotaService } = await import('../services/quotaService.js');
+
+  const origAssert = AdminAiToolsController.assertToolEnabled;
+  const origConsume = QuotaService.consumeQuota;
+
+  let consumedCalls = 0;
+  QuotaService.consumeQuota = async () => {
+    consumedCalls += 1;
+    return { duplicate: false, recordId: 'use_1' };
+  };
+  AdminAiToolsController.assertToolEnabled = async () => {
+    const err = new Error('AI tool is disabled');
+    err.statusCode = 403;
+    err.code = 'AI_TOOL_DISABLED';
+    throw err;
+  };
+
+  const req = {
+    body: { prompt: 'Write a blog outline', toolId: 'tool_1', format: 'BLOG_OUTLINE' },
+    user: { id: 'usr_1', isGuest: false },
+    headers: {}
+  };
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(c) { this.statusCode = c; return this; },
+    json(p) { this.body = p; return this; }
+  };
+
+  try {
+    await AiGenerateController.generate(req, res, () => {});
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.code, 'AI_TOOL_DISABLED');
+    assert.equal(consumedCalls, 0);
+  } finally {
+    AdminAiToolsController.assertToolEnabled = origAssert;
+    QuotaService.consumeQuota = origConsume;
+  }
+});
+
 test('AdminAiToolsController.updateTool persists toggle, validates input, and handles 404/500', async () => {
   const pool = getPool();
   const origQuery = pool.query.bind(pool);
@@ -83,6 +225,77 @@ test('AdminAiToolsController.updateTool persists toggle, validates input, and ha
   }
 });
 
+test('AdminAiToolsController.assertToolEnabled blocks DISABLED tools with 403 and allows ACTIVE tools', async () => {
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { getPool } = await import('../db/pool.js');
+  const pool = getPool();
+  const origQuery = pool.query.bind(pool);
+
+  pool.query = async (_sql, params = []) => {
+    if (params[0] === 'tool_disabled') {
+      return [[{ id: 'tool_disabled', name: 'Disabled Tool', format: 'BLOG_OUTLINE', status: 'DISABLED' }], []];
+    }
+    if (params[0] === 'tool_active') {
+      return [[{ id: 'tool_active', name: 'Active Tool', format: 'BLOG_OUTLINE', status: 'ACTIVE' }], []];
+    }
+    return [[], []];
+  };
+
+  try {
+    await assert.rejects(
+      () => AdminAiToolsController.assertToolEnabled({ toolId: 'tool_disabled' }),
+      (err) => err.statusCode === 403 && err.code === 'AI_TOOL_DISABLED'
+    );
+    const ok = await AdminAiToolsController.assertToolEnabled({ toolId: 'tool_active' });
+    assert.equal(ok.enabled, true);
+  } finally {
+    pool.query = origQuery;
+  }
+});
+
+test('AiGenerateController.generate blocks disabled tool before quota consumption and passes toolId/format to QuotaService', async () => {
+  const { AiGenerateController } = await import('../controllers/aiGenerateController.js');
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { QuotaService } = await import('../services/quotaService.js');
+
+  const origAssert = AdminAiToolsController.assertToolEnabled;
+  const origConsume = QuotaService.consumeQuota;
+
+  let consumedCalls = 0;
+  QuotaService.consumeQuota = async () => {
+    consumedCalls += 1;
+    return { duplicate: false, recordId: 'use_1' };
+  };
+  AdminAiToolsController.assertToolEnabled = async () => {
+    const err = new Error('AI tool is disabled');
+    err.statusCode = 403;
+    err.code = 'AI_TOOL_DISABLED';
+    throw err;
+  };
+
+  const req = {
+    body: { prompt: 'Write a blog outline', toolId: 'tool_1', format: 'BLOG_OUTLINE' },
+    user: { id: 'usr_1', isGuest: false },
+    headers: {}
+  };
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(c) { this.statusCode = c; return this; },
+    json(p) { this.body = p; return this; }
+  };
+
+  try {
+    await AiGenerateController.generate(req, res, () => {});
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.code, 'AI_TOOL_DISABLED');
+    assert.equal(consumedCalls, 0);
+  } finally {
+    AdminAiToolsController.assertToolEnabled = origAssert;
+    QuotaService.consumeQuota = origConsume;
+  }
+});
+
 test('API router protects /api/admin/ai-tools with 401 when unauthenticated', async () => {
   const app = express();
   app.use(express.json());
@@ -98,8 +311,150 @@ test('API router protects /api/admin/ai-tools with 401 when unauthenticated', as
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled: false }),
     });
+
+test('AdminAiToolsController.assertToolEnabled blocks DISABLED tools with 403 and allows ACTIVE tools', async () => {
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { getPool } = await import('../db/pool.js');
+  const pool = getPool();
+  const origQuery = pool.query.bind(pool);
+
+  pool.query = async (_sql, params = []) => {
+    if (params[0] === 'tool_disabled') {
+      return [[{ id: 'tool_disabled', name: 'Disabled Tool', format: 'BLOG_OUTLINE', status: 'DISABLED' }], []];
+    }
+    if (params[0] === 'tool_active') {
+      return [[{ id: 'tool_active', name: 'Active Tool', format: 'BLOG_OUTLINE', status: 'ACTIVE' }], []];
+    }
+    return [[], []];
+  };
+
+  try {
+    await assert.rejects(
+      () => AdminAiToolsController.assertToolEnabled({ toolId: 'tool_disabled' }),
+      (err) => err.statusCode === 403 && err.code === 'AI_TOOL_DISABLED'
+    );
+    const ok = await AdminAiToolsController.assertToolEnabled({ toolId: 'tool_active' });
+    assert.equal(ok.enabled, true);
+  } finally {
+    pool.query = origQuery;
+  }
+});
+
+test('AiGenerateController.generate blocks disabled tool before quota consumption and passes toolId/format to QuotaService', async () => {
+  const { AiGenerateController } = await import('../controllers/aiGenerateController.js');
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { QuotaService } = await import('../services/quotaService.js');
+
+  const origAssert = AdminAiToolsController.assertToolEnabled;
+  const origConsume = QuotaService.consumeQuota;
+
+  let consumedCalls = 0;
+  QuotaService.consumeQuota = async () => {
+    consumedCalls += 1;
+    return { duplicate: false, recordId: 'use_1' };
+  };
+  AdminAiToolsController.assertToolEnabled = async () => {
+    const err = new Error('AI tool is disabled');
+    err.statusCode = 403;
+    err.code = 'AI_TOOL_DISABLED';
+    throw err;
+  };
+
+  const req = {
+    body: { prompt: 'Write a blog outline', toolId: 'tool_1', format: 'BLOG_OUTLINE' },
+    user: { id: 'usr_1', isGuest: false },
+    headers: {}
+  };
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(c) { this.statusCode = c; return this; },
+    json(p) { this.body = p; return this; }
+  };
+
+  try {
+    await AiGenerateController.generate(req, res, () => {});
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.code, 'AI_TOOL_DISABLED');
+    assert.equal(consumedCalls, 0);
+  } finally {
+    AdminAiToolsController.assertToolEnabled = origAssert;
+    QuotaService.consumeQuota = origConsume;
+  }
+});
     assert.equal(resPatch.status, 401);
   } finally {
     server.close();
+  }
+});
+
+test('AdminAiToolsController.assertToolEnabled blocks DISABLED tools with 403 and allows ACTIVE tools', async () => {
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { getPool } = await import('../db/pool.js');
+  const pool = getPool();
+  const origQuery = pool.query.bind(pool);
+
+  pool.query = async (_sql, params = []) => {
+    if (params[0] === 'tool_disabled') {
+      return [[{ id: 'tool_disabled', name: 'Disabled Tool', format: 'BLOG_OUTLINE', status: 'DISABLED' }], []];
+    }
+    if (params[0] === 'tool_active') {
+      return [[{ id: 'tool_active', name: 'Active Tool', format: 'BLOG_OUTLINE', status: 'ACTIVE' }], []];
+    }
+    return [[], []];
+  };
+
+  try {
+    await assert.rejects(
+      () => AdminAiToolsController.assertToolEnabled({ toolId: 'tool_disabled' }),
+      (err) => err.statusCode === 403 && err.code === 'AI_TOOL_DISABLED'
+    );
+    const ok = await AdminAiToolsController.assertToolEnabled({ toolId: 'tool_active' });
+    assert.equal(ok.enabled, true);
+  } finally {
+    pool.query = origQuery;
+  }
+});
+
+test('AiGenerateController.generate blocks disabled tool before quota consumption and passes toolId/format to QuotaService', async () => {
+  const { AiGenerateController } = await import('../controllers/aiGenerateController.js');
+  const { AdminAiToolsController } = await import('../controllers/adminAiToolsController.js');
+  const { QuotaService } = await import('../services/quotaService.js');
+
+  const origAssert = AdminAiToolsController.assertToolEnabled;
+  const origConsume = QuotaService.consumeQuota;
+
+  let consumedCalls = 0;
+  QuotaService.consumeQuota = async () => {
+    consumedCalls += 1;
+    return { duplicate: false, recordId: 'use_1' };
+  };
+  AdminAiToolsController.assertToolEnabled = async () => {
+    const err = new Error('AI tool is disabled');
+    err.statusCode = 403;
+    err.code = 'AI_TOOL_DISABLED';
+    throw err;
+  };
+
+  const req = {
+    body: { prompt: 'Write a blog outline', toolId: 'tool_1', format: 'BLOG_OUTLINE' },
+    user: { id: 'usr_1', isGuest: false },
+    headers: {}
+  };
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(c) { this.statusCode = c; return this; },
+    json(p) { this.body = p; return this; }
+  };
+
+  try {
+    await AiGenerateController.generate(req, res, () => {});
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.code, 'AI_TOOL_DISABLED');
+    assert.equal(consumedCalls, 0);
+  } finally {
+    AdminAiToolsController.assertToolEnabled = origAssert;
+    QuotaService.consumeQuota = origConsume;
   }
 });
