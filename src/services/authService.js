@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { config } from '../config/index.js';
 
 function getJwtSecret() {
@@ -156,11 +156,14 @@ export class AuthService {
     }
     const cleanName = (name || email.split('@')[0]).trim();
 
-    const pool = getPool();
+    const prisma = getPrisma();
 
     // Check if email already registered
-    const [existing] = await pool.query('SELECT id FROM users WHERE email = ?', [email.toLowerCase().trim()]);
-    if (existing && existing.length > 0) {
+    const existing = await prisma.users.findUnique({
+      where: { email: email.toLowerCase().trim() },
+      select: { id: true }
+    });
+    if (existing) {
       throw new Error('An account with this email address already exists. Please log in.');
     }
 
@@ -179,11 +182,17 @@ export class AuthService {
     const passwordHash = this.hashPassword(password);
     const cleanEmail = email.toLowerCase().trim();
 
-    await pool.query(
-      `INSERT INTO users (id, name, email, password_hash, avatar_initials, plan_badge, role)
-       VALUES (?, ?, ?, ?, ?, 'Pro Member', 'USER')`,
-      [userId, cleanName, cleanEmail, passwordHash, initials]
-    );
+    await prisma.users.create({
+      data: {
+        id: userId,
+        name: cleanName,
+        email: cleanEmail,
+        password_hash: passwordHash,
+        avatar_initials: initials,
+        plan_badge: 'Pro Member',
+        role: 'USER'
+      }
+    });
 
     const user = {
       id: userId,
@@ -206,22 +215,31 @@ export class AuthService {
       throw new Error('Please enter both email and password.');
     }
 
-    const pool = getPool();
+    const prisma = getPrisma();
     const cleanEmail = email.toLowerCase().trim();
 
-    const [rows] = await pool.query(
-      `SELECT id, name, email, password_hash, avatar_initials, plan_badge, role, created_at
-       FROM users WHERE email = ? OR name = ?
-       ORDER BY (LOWER(email) = ?) DESC
-       LIMIT 1`,
-      [cleanEmail, email.trim(), cleanEmail]
-    );
+    const rows = await prisma.users.findMany({
+      where: {
+        OR: [{ email: cleanEmail }, { name: email.trim() }]
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        password_hash: true,
+        avatar_initials: true,
+        plan_badge: true,
+        role: true,
+        created_at: true
+      }
+    });
 
     if (!rows || rows.length === 0) {
       throw new Error('No account found with this email or username.');
     }
 
-    const userRow = rows[0];
+    const userRow =
+      rows.find((r) => (r.email || '').toLowerCase() === cleanEmail) || rows[0];
 
     if (!userRow.password_hash) {
       throw new Error('This account does not have a password set. Please register or contact support.');
@@ -257,13 +275,19 @@ export class AuthService {
    * Fetch user details by ID.
    */
   static async getUserById(userId) {
-    const pool = getPool();
-    const [rows] = await pool.query(
-      `SELECT id, name, email, avatar_initials, plan_badge, role, created_at
-       FROM users WHERE id = ?`,
-      [userId]
-    );
-    return rows[0] || null;
+    const prisma = getPrisma();
+    return prisma.users.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        avatar_initials: true,
+        plan_badge: true,
+        role: true,
+        created_at: true
+      }
+    });
   }
 
   static computeInitials(name) {
@@ -283,15 +307,28 @@ export class AuthService {
       throw new Error('Full name must be between 1 and 100 characters.');
     }
     const initials = this.computeInitials(cleanName);
-    const pool = getPool();
-    const [result] = await pool.query(
-      'UPDATE users SET name = ?, avatar_initials = ? WHERE id = ?',
-      [cleanName, initials, userId]
-    );
-    if (result.affectedRows === 0) {
+    const prisma = getPrisma();
+    const updated = await prisma.users
+      .update({
+        where: { id: userId },
+        data: { name: cleanName, avatar_initials: initials },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          avatar_initials: true,
+          plan_badge: true,
+          role: true,
+          created_at: true
+        }
+      })
+      .catch((err) => {
+        if (err?.code === 'P2025') return null;
+        throw err;
+      });
+    if (!updated) {
       throw new Error('User account not found.');
     }
-    const updated = await this.getUserById(userId);
     return {
       ...updated,
       role: this.normalizeRole(updated.role)
@@ -308,19 +345,25 @@ export class AuthService {
     if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
       throw new Error('New password must be at least 8 characters long.');
     }
-    const pool = getPool();
-    const [rows] = await pool.query('SELECT id, password_hash FROM users WHERE id = ?', [userId]);
-    if (!rows || rows.length === 0) {
+    const prisma = getPrisma();
+    const userRow = await prisma.users.findUnique({
+      where: { id: userId },
+      select: { id: true, password_hash: true }
+    });
+    if (!userRow) {
       throw new Error('User account not found.');
     }
-    if (!rows[0].password_hash) {
+    if (!userRow.password_hash) {
       throw new Error('Password changes are not supported for passwordless demo accounts.');
     }
-    if (!this.verifyPassword(currentPassword, rows[0].password_hash)) {
+    if (!this.verifyPassword(currentPassword, userRow.password_hash)) {
       throw new Error('Current password is incorrect.');
     }
     const nextHash = this.hashPassword(newPassword);
-    await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [nextHash, userId]);
+    await prisma.users.update({
+      where: { id: userId },
+      data: { password_hash: nextHash }
+    });
     return { success: true, message: 'Password updated successfully.' };
   }
 }

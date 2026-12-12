@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { config } from '../config/index.js';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { QuotaService, QuotaExceededError } from './quotaService.js';
 import { OpenAiProvider } from './ai/openaiProvider.js';
 import { OllamaProvider } from './ai/ollamaProvider.js';
@@ -608,12 +608,17 @@ export function sanitizeAndValidateAiOutput(rawContent) {
 async function recordWordProcessorAiUsage(userId, details) {
   if (!userId || process.env.NODE_ENV === 'test') return;
   try {
-    const pool = getPool();
+    const prisma = getPrisma();
     const id = `usg_${crypto.randomBytes(8).toString('hex')}`;
-    await pool.query(
-      'INSERT INTO usage_records (id, user_id, operation_type, units, details) VALUES (?, ?, ?, 1, ?)',
-      [id, userId, 'word_processor_ai', JSON.stringify(details)]
-    );
+    await prisma.usage_records.create({
+      data: {
+        id,
+        user_id: userId,
+        operation_type: 'word_processor_ai',
+        units: 1,
+        details: JSON.stringify(details)
+      }
+    });
   } catch (err) {
     console.warn('[WordProcessorAI] Skipped usage_records write:', err.message);
   }

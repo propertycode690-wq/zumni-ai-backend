@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 
 export class UsageController {
   /**
@@ -7,34 +7,32 @@ export class UsageController {
    */
   static async getMyUsage(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userId = req.user?.id || 'usr_creator';
 
       // 1. Real conversations count
-      const [convRows] = await pool.query('SELECT COUNT(*) as cnt FROM conversations WHERE user_id = ?', [userId]);
-      const convCount = convRows[0]?.cnt || 0;
+      const convCount = await prisma.conversations.count({ where: { user_id: userId } });
 
       // 2. Real messages count and token usage
-      const [msgRows] = await pool.query(
+      const msgRows = await prisma.$queryRawUnsafe(
         `SELECT COUNT(*) as cnt, SUM(COALESCE(tokens_used, 120)) as totalTokens
          FROM messages m
          JOIN conversations c ON m.conversation_id = c.id
          WHERE c.user_id = ?`,
-        [userId]
+        userId
       );
-      const msgCount = msgRows[0]?.cnt || 0;
+      const msgCount = Number(msgRows[0]?.cnt || 0);
       const totalTokens = Number(msgRows[0]?.totalTokens || 0);
 
       // 3. Real search queries executed
-      const [searchRows] = await pool.query('SELECT COUNT(*) as cnt FROM search_history WHERE user_id = ?', [userId]);
-      const searchCount = searchRows[0]?.cnt || 0;
+      const searchCount = await prisma.search_history.count({ where: { user_id: userId } });
 
       // 4. Real library cloud items
-      const [libRows] = await pool.query(
+      const libRows = await prisma.$queryRawUnsafe(
         'SELECT COUNT(*) as cnt, SUM(LENGTH(content)) as totalBytes FROM library_items WHERE user_id = ?',
-        [userId]
+        userId
       );
-      const libCount = libRows[0]?.cnt || 0;
+      const libCount = Number(libRows[0]?.cnt || 0);
       const storageBytes = Number(libRows[0]?.totalBytes || 0);
 
       // 5. Active User Quota Limits
@@ -69,12 +67,13 @@ export class UsageController {
    */
   static async getUsageHistory(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userId = req.user?.id || 'usr_creator';
-      const [rows] = await pool.query(
-        'SELECT * FROM usage_records WHERE user_id = ? ORDER BY created_at DESC LIMIT 50',
-        [userId]
-      );
+      const rows = await prisma.usage_records.findMany({
+        where: { user_id: userId },
+        orderBy: { created_at: 'desc' },
+        take: 50
+      });
       return res.status(200).json({ success: true, history: rows });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
@@ -87,23 +86,23 @@ export class UsageController {
    */
   static async adminGetUsage(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const startedAt = Date.now();
-      const [tokenRows] = await pool.query('SELECT SUM(COALESCE(tokens_used, 120)) as totalTokens FROM messages');
-      const [searchRows] = await pool.query('SELECT COUNT(*) as totalSearches FROM search_history');
-      const [libRows] = await pool.query('SELECT COUNT(*) as totalItems, SUM(LENGTH(content)) as totalStorage FROM library_items');
-      const [clusterRows] = await pool.query("SELECT COUNT(*) as activeCount FROM software_integrations WHERE status = 'ACTIVE'");
+      const tokenRows = await prisma.$queryRawUnsafe('SELECT SUM(COALESCE(tokens_used, 120)) as totalTokens FROM messages');
+      const totalSearches = await prisma.search_history.count();
+      const libRows = await prisma.$queryRawUnsafe('SELECT COUNT(*) as totalItems, SUM(LENGTH(content)) as totalStorage FROM library_items');
+      const activeClusters = await prisma.software_integrations.count({ where: { status: 'ACTIVE' } });
       const dbLatencyMs = Math.max(1, Date.now() - startedAt);
 
       return res.status(200).json({
         success: true,
         platformUsage: {
-          totalTokensProcessed: tokenRows[0]?.totalTokens || 0,
-          totalSearchesExecuted: searchRows[0]?.totalSearches || 0,
-          totalLibraryItems: libRows[0]?.totalItems || 0,
-          totalStorageBytes: libRows[0]?.totalStorage || 0,
+          totalTokensProcessed: Number(tokenRows[0]?.totalTokens || 0),
+          totalSearchesExecuted: totalSearches,
+          totalLibraryItems: Number(libRows[0]?.totalItems || 0),
+          totalStorageBytes: Number(libRows[0]?.totalStorage || 0),
           p95Latency: `${dbLatencyMs}ms`,
-          activeClusters: Number(clusterRows[0]?.activeCount ?? 0)
+          activeClusters
         }
       });
     } catch (err) {

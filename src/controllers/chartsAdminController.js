@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import crypto from 'crypto';
 
 export class ChartsAdminController {
@@ -7,13 +7,13 @@ export class ChartsAdminController {
    */
   static async isModuleEnabled() {
     try {
-      const pool = getPool();
-      const [rows] = await pool.query(
-        'SELECT setting_value FROM platform_settings WHERE setting_key = ?',
-        ['charts_module_enabled']
-      );
-      if (rows.length === 0) return true;
-      return rows[0].setting_value !== 'false';
+      const prisma = getPrisma();
+      const row = await prisma.platform_settings.findUnique({
+        where: { setting_key: 'charts_module_enabled' },
+        select: { setting_value: true }
+      });
+      if (!row) return true;
+      return row.setting_value !== 'false';
     } catch {
       return true;
     }
@@ -42,10 +42,10 @@ export class ChartsAdminController {
    */
   static async getStats(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
 
       // Aggregate counts from library_items
-      const [aggRows] = await pool.query(`
+      const aggRows = await prisma.$queryRawUnsafe(`
         SELECT 
           COUNT(*) as totalCharts,
           COUNT(DISTINCT user_id) as uniqueCreators,
@@ -55,13 +55,21 @@ export class ChartsAdminController {
       `);
 
       // Recent 10 charts
-      const [recentRows] = await pool.query(`
-        SELECT id, user_id, title, preview_text, source_metadata, tags, created_at, updated_at
-        FROM library_items
-        WHERE content_type = 'CHART'
-        ORDER BY created_at DESC
-        LIMIT 10
-      `);
+      const recentRows = await prisma.library_items.findMany({
+        where: { content_type: 'CHART' },
+        select: {
+          id: true,
+          user_id: true,
+          title: true,
+          preview_text: true,
+          source_metadata: true,
+          tags: true,
+          created_at: true,
+          updated_at: true
+        },
+        orderBy: { created_at: 'desc' },
+        take: 10
+      });
 
       const recentCharts = recentRows.map((r) => {
         let meta = null;
@@ -145,7 +153,7 @@ export class ChartsAdminController {
    */
   static async updateSettings(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { chartsEnabled } = req.body;
 
       if (typeof chartsEnabled !== 'boolean') {
@@ -159,27 +167,32 @@ export class ChartsAdminController {
       const actorName = req.user?.fullName || req.user?.email || 'Admin';
       const id = 'set_charts_' + crypto.randomBytes(4).toString('hex');
 
-      await pool.query(
-        `INSERT INTO platform_settings (id, setting_key, setting_value, category, updated_by)
-         VALUES (?, 'charts_module_enabled', ?, 'modules', ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
-        [id, strVal, actorName]
-      );
+      await prisma.platform_settings.upsert({
+        where: { setting_key: 'charts_module_enabled' },
+        update: { setting_value: strVal, updated_by: actorName },
+        create: {
+          id,
+          setting_key: 'charts_module_enabled',
+          setting_value: strVal,
+          category: 'modules',
+          updated_by: actorName
+        }
+      });
 
       // Audit entry if settings_audit_logs exists
       try {
         const auditId = 'audit_' + crypto.randomBytes(6).toString('hex');
-        await pool.query(
-          `INSERT INTO settings_audit_logs (id, actor, role, action, resource, ip_address, status)
-           VALUES (?, ?, ?, 'CHARTS_MODULE_TOGGLE', ?, ?, 'SUCCESS')`,
-          [
-            auditId,
-            actorName,
-            req.user?.role || 'ADMIN',
-            `Set charts_module_enabled to ${strVal}`,
-            req.ip || '127.0.0.1'
-          ]
-        );
+        await prisma.settings_audit_logs.create({
+          data: {
+            id: auditId,
+            actor: actorName,
+            role: req.user?.role || 'ADMIN',
+            action: 'CHARTS_MODULE_TOGGLE',
+            resource: `Set charts_module_enabled to ${strVal}`,
+            ip_address: req.ip || '127.0.0.1',
+            status: 'SUCCESS'
+          }
+        });
       } catch {}
 
       return res.status(200).json({

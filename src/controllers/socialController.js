@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrismaPool as getPool } from '../db/prisma.js';
 import { config } from '../config/index.js';
 import { AttachmentService } from '../services/attachmentService.js';
 import { encryptToken } from '../services/social/tokenCrypto.js';

@@ -1,5 +1,5 @@
 import { resolveAiProvider } from '../services/ai/index.js';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import {
   getAiGatewayLimits,
   enforceAiRateLimit,
@@ -41,11 +41,12 @@ export class AiGenerateController {
         systemPrompt.includes('EgoLytics BFOV Charts');
       if (isChartContext) {
         try {
-          const pool = getPool();
-          const [sett] = await pool.query(
-            "SELECT setting_value FROM platform_settings WHERE setting_key = 'charts_module_enabled'"
-          );
-          if (sett.length > 0 && sett[0].setting_value === 'false') {
+          const prisma = getPrisma();
+          const sett = await prisma.platform_settings.findUnique({
+            where: { setting_key: 'charts_module_enabled' },
+            select: { setting_value: true }
+          });
+          if (sett && sett.setting_value === 'false') {
             const userRole = req.user?.role;
             if (userRole !== 'ADMIN' && userRole !== 'SUPER_ADMIN') {
               return res.status(403).json({
@@ -66,11 +67,12 @@ export class AiGenerateController {
         systemPrompt.includes('CRM Copilot');
       if (isCrmContext) {
         try {
-          const pool = getPool();
-          const [sett] = await pool.query(
-            "SELECT setting_value FROM platform_settings WHERE setting_key = 'crm_module_enabled'"
-          );
-          if (sett.length > 0 && sett[0].setting_value === 'false') {
+          const prisma = getPrisma();
+          const sett = await prisma.platform_settings.findUnique({
+            where: { setting_key: 'crm_module_enabled' },
+            select: { setting_value: true }
+          });
+          if (sett && sett.setting_value === 'false') {
             const userRole = req.user?.role;
             if (userRole !== 'ADMIN' && userRole !== 'SUPER_ADMIN') {
               return res.status(403).json({

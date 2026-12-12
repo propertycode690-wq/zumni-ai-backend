@@ -1,16 +1,27 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 
 export const AdminAiToolsController = {
   async listTools(req, res) {
     try {
-      const pool = getPool();
-      const [toolRows] = await pool.query(
-        'SELECT id, name, category, format, description, status, sort_order, updated_at FROM admin_ai_tools ORDER BY sort_order ASC, id ASC'
-      );
+      const prisma = getPrisma();
+      const toolRows = await prisma.admin_ai_tools.findMany({
+        select: {
+          id: true,
+          name: true,
+          category: true,
+          format: true,
+          description: true,
+          status: true,
+          sort_order: true,
+          updated_at: true
+        },
+        orderBy: [{ sort_order: 'asc' }, { id: 'asc' }]
+      });
 
-      const [usageRows] = await pool.query(
-        'SELECT details, units FROM usage_records WHERE details IS NOT NULL'
-      );
+      const usageRows = await prisma.usage_records.findMany({
+        where: { details: { not: null } },
+        select: { details: true, units: true }
+      });
 
       const countsByToolId = new Map();
       const countsByFormat = new Map();
@@ -72,21 +83,29 @@ export const AdminAiToolsController = {
         });
       }
 
-      const pool = getPool();
-      const [result] = await pool.query(
-        'UPDATE admin_ai_tools SET status = ? WHERE id = ?',
-        [nextStatus, toolId]
-      );
+      const prisma = getPrisma();
+      const t = await prisma.admin_ai_tools
+        .update({
+          where: { id: toolId },
+          data: { status: nextStatus },
+          select: {
+            id: true,
+            name: true,
+            category: true,
+            format: true,
+            description: true,
+            status: true,
+            updated_at: true
+          }
+        })
+        .catch((err) => {
+          if (err?.code === 'P2025') return null;
+          throw err;
+        });
 
-      if (!result || result.affectedRows === 0) {
+      if (!t) {
         return res.status(404).json({ success: false, error: 'AI tool not found.' });
       }
-
-      const [rows] = await pool.query(
-        'SELECT id, name, category, format, description, status, updated_at FROM admin_ai_tools WHERE id = ? LIMIT 1',
-        [toolId]
-      );
-      const t = rows[0];
       return res.status(200).json({
         success: true,
         tool: {
@@ -107,12 +126,13 @@ export const AdminAiToolsController = {
 
   async assertToolEnabled({ toolId = null, format = null } = {}) {
     if (!toolId && !format) return { enabled: true };
-    const pool = getPool();
-    const [rows] = await pool.query(
-      'SELECT id, name, format, status FROM admin_ai_tools WHERE id = ? OR format = ? LIMIT 1',
-      [toolId || '', format || '']
-    );
-    const row = rows?.[0];
+    const prisma = getPrisma();
+    const row = await prisma.admin_ai_tools.findFirst({
+      where: {
+        OR: [{ id: toolId || '' }, { format: format || '' }]
+      },
+      select: { id: true, name: true, format: true, status: true }
+    });
     if (row && row.status !== 'ACTIVE') {
       const err = new Error(`AI tool "${row.name}" is currently disabled by administrator.`);
       err.statusCode = 403;

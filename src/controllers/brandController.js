@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 
 function formatBrandRow(r) {
@@ -50,11 +50,11 @@ export class BrandController {
     try {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
-      const pool = getPool();
-      const [rows] = await pool.query(
-        'SELECT * FROM brands WHERE user_id = ? ORDER BY updated_at DESC',
-        [userId]
-      );
+      const prisma = getPrisma();
+      const rows = await prisma.brands.findMany({
+        where: { user_id: userId },
+        orderBy: { updated_at: 'desc' }
+      });
       const brands = (rows || []).map(formatBrandRow);
       return res.status(200).json({ success: true, brands, count: brands.length });
     } catch (err) {
@@ -67,21 +67,20 @@ export class BrandController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { brandId } = req.params;
-      const pool = getPool();
-      const [rows] = await pool.query(
-        'SELECT * FROM brands WHERE id = ? AND user_id = ? LIMIT 1',
-        [brandId, userId]
-      );
-      if (!rows || rows.length === 0) {
+      const prisma = getPrisma();
+      const row = await prisma.brands.findFirst({
+        where: { id: brandId, user_id: userId }
+      });
+      if (!row) {
         return res.status(404).json({ success: false, error: 'Brand not found.' });
       }
-      const [assetRows] = await pool.query(
-        'SELECT * FROM brand_assets WHERE brand_id = ? AND user_id = ? ORDER BY created_at DESC',
-        [brandId, userId]
-      );
+      const assetRows = await prisma.brand_assets.findMany({
+        where: { brand_id: brandId, user_id: userId },
+        orderBy: { created_at: 'desc' }
+      });
       return res.status(200).json({
         success: true,
-        brand: formatBrandRow(rows[0]),
+        brand: formatBrandRow(row),
         assets: (assetRows || []).map(formatBrandAssetRow)
       });
     } catch (err) {
@@ -100,32 +99,28 @@ export class BrandController {
       }
 
       const id = 'brand_' + crypto.randomBytes(6).toString('hex');
-      const pool = getPool();
-      await pool.query(
-        `INSERT INTO brands
-         (id, user_id, brand_name, tagline, industry, target_audience, voice_tone, primary_color, secondary_color, accent_color, heading_font, body_font, logo_url, guidelines_text, metadata)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
+      const prisma = getPrisma();
+      const created = await prisma.brands.create({
+        data: {
           id,
-          userId,
-          brandName,
-          String(body.tagline || '').slice(0, 255),
-          String(body.industry || '').slice(0, 120),
-          body.targetAudience ? String(body.targetAudience) : null,
-          String(body.voiceTone || '').slice(0, 120),
-          String(body.primaryColor || '#6E56CF').slice(0, 32),
-          String(body.secondaryColor || '#111625').slice(0, 32),
-          String(body.accentColor || '#38BDF8').slice(0, 32),
-          String(body.headingFont || 'Inter').slice(0, 120),
-          String(body.bodyFont || 'Inter').slice(0, 120),
-          body.logoUrl ? String(body.logoUrl) : null,
-          body.guidelinesText ? String(body.guidelinesText) : null,
-          body.metadata ? JSON.stringify(body.metadata) : null
-        ]
-      );
+          user_id: userId,
+          brand_name: brandName,
+          tagline: String(body.tagline || '').slice(0, 255),
+          industry: String(body.industry || '').slice(0, 120),
+          target_audience: body.targetAudience ? String(body.targetAudience) : null,
+          voice_tone: String(body.voiceTone || '').slice(0, 120),
+          primary_color: String(body.primaryColor || '#6E56CF').slice(0, 32),
+          secondary_color: String(body.secondaryColor || '#111625').slice(0, 32),
+          accent_color: String(body.accentColor || '#38BDF8').slice(0, 32),
+          heading_font: String(body.headingFont || 'Inter').slice(0, 120),
+          body_font: String(body.bodyFont || 'Inter').slice(0, 120),
+          logo_url: body.logoUrl ? String(body.logoUrl) : null,
+          guidelines_text: body.guidelinesText ? String(body.guidelinesText) : null,
+          metadata: body.metadata ? JSON.stringify(body.metadata) : null
+        }
+      });
 
-      const [rows] = await pool.query('SELECT * FROM brands WHERE id = ? LIMIT 1', [id]);
-      return res.status(201).json({ success: true, brand: formatBrandRow(rows[0]) });
+      return res.status(201).json({ success: true, brand: formatBrandRow(created) });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to create brand.' });
     }
@@ -137,59 +132,40 @@ export class BrandController {
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { brandId } = req.params;
       const body = req.body || {};
-      const pool = getPool();
+      const prisma = getPrisma();
 
-      const [existingRows] = await pool.query(
-        'SELECT * FROM brands WHERE id = ? AND user_id = ? LIMIT 1',
-        [brandId, userId]
-      );
-      if (!existingRows || existingRows.length === 0) {
+      const ex = await prisma.brands.findFirst({
+        where: { id: brandId, user_id: userId }
+      });
+      if (!ex) {
         return res.status(404).json({ success: false, error: 'Brand not found.' });
       }
-      const ex = existingRows[0];
 
       const nextName = body.brandName !== undefined ? String(body.brandName).trim() : ex.brand_name;
       if (!nextName || nextName.length > 160) {
         return res.status(400).json({ success: false, error: 'brandName must be a non-empty string (max 160 chars).' });
       }
 
-      await pool.query(
-        `UPDATE brands SET
-           brand_name = ?,
-           tagline = ?,
-           industry = ?,
-           target_audience = ?,
-           voice_tone = ?,
-           primary_color = ?,
-           secondary_color = ?,
-           accent_color = ?,
-           heading_font = ?,
-           body_font = ?,
-           logo_url = ?,
-           guidelines_text = ?,
-           metadata = ?
-         WHERE id = ? AND user_id = ?`,
-        [
-          nextName,
-          body.tagline !== undefined ? String(body.tagline).slice(0, 255) : ex.tagline,
-          body.industry !== undefined ? String(body.industry).slice(0, 120) : ex.industry,
-          body.targetAudience !== undefined ? (body.targetAudience ? String(body.targetAudience) : null) : ex.target_audience,
-          body.voiceTone !== undefined ? String(body.voiceTone).slice(0, 120) : ex.voice_tone,
-          body.primaryColor !== undefined ? String(body.primaryColor).slice(0, 32) : ex.primary_color,
-          body.secondaryColor !== undefined ? String(body.secondaryColor).slice(0, 32) : ex.secondary_color,
-          body.accentColor !== undefined ? String(body.accentColor).slice(0, 32) : ex.accent_color,
-          body.headingFont !== undefined ? String(body.headingFont).slice(0, 120) : ex.heading_font,
-          body.bodyFont !== undefined ? String(body.bodyFont).slice(0, 120) : ex.body_font,
-          body.logoUrl !== undefined ? (body.logoUrl ? String(body.logoUrl) : null) : ex.logo_url,
-          body.guidelinesText !== undefined ? (body.guidelinesText ? String(body.guidelinesText) : null) : ex.guidelines_text,
-          body.metadata !== undefined ? JSON.stringify(body.metadata) : ex.metadata,
-          brandId,
-          userId
-        ]
-      );
+      const updated = await prisma.brands.update({
+        where: { id: brandId },
+        data: {
+          brand_name: nextName,
+          tagline: body.tagline !== undefined ? String(body.tagline).slice(0, 255) : ex.tagline,
+          industry: body.industry !== undefined ? String(body.industry).slice(0, 120) : ex.industry,
+          target_audience: body.targetAudience !== undefined ? (body.targetAudience ? String(body.targetAudience) : null) : ex.target_audience,
+          voice_tone: body.voiceTone !== undefined ? String(body.voiceTone).slice(0, 120) : ex.voice_tone,
+          primary_color: body.primaryColor !== undefined ? String(body.primaryColor).slice(0, 32) : ex.primary_color,
+          secondary_color: body.secondaryColor !== undefined ? String(body.secondaryColor).slice(0, 32) : ex.secondary_color,
+          accent_color: body.accentColor !== undefined ? String(body.accentColor).slice(0, 32) : ex.accent_color,
+          heading_font: body.headingFont !== undefined ? String(body.headingFont).slice(0, 120) : ex.heading_font,
+          body_font: body.bodyFont !== undefined ? String(body.bodyFont).slice(0, 120) : ex.body_font,
+          logo_url: body.logoUrl !== undefined ? (body.logoUrl ? String(body.logoUrl) : null) : ex.logo_url,
+          guidelines_text: body.guidelinesText !== undefined ? (body.guidelinesText ? String(body.guidelinesText) : null) : ex.guidelines_text,
+          metadata: body.metadata !== undefined ? JSON.stringify(body.metadata) : ex.metadata
+        }
+      });
 
-      const [updatedRows] = await pool.query('SELECT * FROM brands WHERE id = ? LIMIT 1', [brandId]);
-      return res.status(200).json({ success: true, brand: formatBrandRow(updatedRows[0]) });
+      return res.status(200).json({ success: true, brand: formatBrandRow(updated) });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to update brand.' });
     }
@@ -200,9 +176,9 @@ export class BrandController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { brandId } = req.params;
-      const pool = getPool();
-      const [result] = await pool.query('DELETE FROM brands WHERE id = ? AND user_id = ?', [brandId, userId]);
-      if (!result || result.affectedRows === 0) {
+      const prisma = getPrisma();
+      const result = await prisma.brands.deleteMany({ where: { id: brandId, user_id: userId } });
+      if (!result || result.count === 0) {
         return res.status(404).json({ success: false, error: 'Brand not found.' });
       }
       return res.status(200).json({ success: true, id: brandId });
@@ -216,19 +192,14 @@ export class BrandController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { brandId, category } = req.query || {};
-      const pool = getPool();
-      let sql = 'SELECT * FROM brand_assets WHERE user_id = ?';
-      const params = [userId];
-      if (brandId) {
-        sql += ' AND brand_id = ?';
-        params.push(String(brandId));
-      }
-      if (category && category !== 'all') {
-        sql += ' AND category = ?';
-        params.push(String(category));
-      }
-      sql += ' ORDER BY created_at DESC';
-      const [rows] = await pool.query(sql, params);
+      const prisma = getPrisma();
+      const where = { user_id: userId };
+      if (brandId) where.brand_id = String(brandId);
+      if (category && category !== 'all') where.category = String(category);
+      const rows = await prisma.brand_assets.findMany({
+        where,
+        orderBy: { created_at: 'desc' }
+      });
       const assets = (rows || []).map(formatBrandAssetRow);
       return res.status(200).json({ success: true, assets, count: assets.length });
     } catch (err) {
@@ -252,14 +223,14 @@ export class BrandController {
         (file?.originalname ? String(file.originalname) : '') ||
         'Brand Asset';
 
-      const pool = getPool();
+      const prisma = getPrisma();
       const brandId = body.brandId ? String(body.brandId).trim() : null;
       if (brandId) {
-        const [brandRows] = await pool.query(
-          'SELECT id FROM brands WHERE id = ? AND user_id = ? LIMIT 1',
-          [brandId, userId]
-        );
-        if (!brandRows || brandRows.length === 0) {
+        const brandRow = await prisma.brands.findFirst({
+          where: { id: brandId, user_id: userId },
+          select: { id: true }
+        });
+        if (!brandRow) {
           return res.status(404).json({ success: false, error: 'Target brand not found.' });
         }
       }
@@ -285,12 +256,21 @@ export class BrandController {
         }
       }
 
+      let createdAsset;
       try {
-        await pool.query(
-          `INSERT INTO brand_assets (id, user_id, brand_id, title, category, asset_url, mime_type, file_size, spec_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [id, userId, brandId, title.slice(0, 255), category, assetUrl, mimeType, fileSize, specJson]
-        );
+        createdAsset = await prisma.brand_assets.create({
+          data: {
+            id,
+            user_id: userId,
+            brand_id: brandId,
+            title: title.slice(0, 255),
+            category,
+            asset_url: assetUrl,
+            mime_type: mimeType,
+            file_size: fileSize,
+            spec_json: specJson
+          }
+        });
       } catch (dbErr) {
         if (quotaReserved) {
           await QuotaService.releaseQuota(userId, 'storage', fileSize).catch(() => {});
@@ -298,8 +278,7 @@ export class BrandController {
         throw dbErr;
       }
 
-      const [rows] = await pool.query('SELECT * FROM brand_assets WHERE id = ? LIMIT 1', [id]);
-      return res.status(201).json({ success: true, asset: formatBrandAssetRow(rows[0]) });
+      return res.status(201).json({ success: true, asset: formatBrandAssetRow(createdAsset) });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to create brand asset.' });
     }
@@ -310,16 +289,16 @@ export class BrandController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { assetId } = req.params;
-      const pool = getPool();
-      const [existingRows] = await pool.query(
-        'SELECT file_size FROM brand_assets WHERE id = ? AND user_id = ? LIMIT 1',
-        [assetId, userId]
-      );
-      const [result] = await pool.query('DELETE FROM brand_assets WHERE id = ? AND user_id = ?', [assetId, userId]);
-      if (!result || result.affectedRows === 0) {
+      const prisma = getPrisma();
+      const existing = await prisma.brand_assets.findFirst({
+        where: { id: assetId, user_id: userId },
+        select: { file_size: true }
+      });
+      const result = await prisma.brand_assets.deleteMany({ where: { id: assetId, user_id: userId } });
+      if (!result || result.count === 0) {
         return res.status(404).json({ success: false, error: 'Brand asset not found.' });
       }
-      const deletedSize = Number(existingRows?.[0]?.file_size || 0);
+      const deletedSize = Number(existing?.file_size || 0);
       if (deletedSize > 0) {
         await QuotaService.releaseQuota(userId, 'storage', deletedSize).catch(() => {});
       }

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { TavilyService } from './search/tavilyService.js';
 import { getAiProvider } from './ai/index.js';
 
@@ -13,21 +13,32 @@ export class SearchService {
     }
 
     const trimmedQuery = query.trim();
-    const searchPattern = `%${trimmedQuery}%`;
-    const pool = getPool();
+    const take = parseInt(limit, 10);
+    const prisma = getPrisma();
 
     // 1. Search conversations by title in MySQL
     let matchingConversations = [];
     try {
-      const [convs] = await pool.query(
-        `SELECT id, title, model, created_at, updated_at, 'conversation' AS match_type, title AS snippet
-         FROM conversations
-         WHERE user_id = ? AND title LIKE ?
-         ORDER BY updated_at DESC
-         LIMIT ?`,
-        [userId, searchPattern, parseInt(limit, 10)]
-      );
-      matchingConversations = convs;
+      const convs = await prisma.conversations.findMany({
+        where: {
+          user_id: userId,
+          title: { contains: trimmedQuery }
+        },
+        select: {
+          id: true,
+          title: true,
+          model: true,
+          created_at: true,
+          updated_at: true
+        },
+        orderBy: { updated_at: 'desc' },
+        take
+      });
+      matchingConversations = convs.map((c) => ({
+        ...c,
+        match_type: 'conversation',
+        snippet: c.title
+      }));
     } catch (e) {
       console.warn('[SearchService] Local conversation query error:', e.message);
     }
@@ -35,23 +46,31 @@ export class SearchService {
     // 2. Search messages by content in MySQL
     let matchingMessages = [];
     try {
-      const [msgs] = await pool.query(
-        `SELECT 
-           m.id AS message_id,
-           m.conversation_id,
-           m.role,
-           m.content AS snippet,
-           m.created_at,
-           c.title AS conversation_title,
-           'message' AS match_type
-         FROM messages m
-         JOIN conversations c ON m.conversation_id = c.id
-         WHERE c.user_id = ? AND m.content LIKE ?
-         ORDER BY m.created_at DESC
-         LIMIT ?`,
-        [userId, searchPattern, parseInt(limit, 10)]
-      );
-      matchingMessages = msgs;
+      const msgs = await prisma.messages.findMany({
+        where: {
+          content: { contains: trimmedQuery },
+          conversations: { user_id: userId }
+        },
+        select: {
+          id: true,
+          conversation_id: true,
+          role: true,
+          content: true,
+          created_at: true,
+          conversations: { select: { title: true } }
+        },
+        orderBy: { created_at: 'desc' },
+        take
+      });
+      matchingMessages = msgs.map((m) => ({
+        message_id: m.id,
+        conversation_id: m.conversation_id,
+        role: m.role,
+        snippet: m.content,
+        created_at: m.created_at,
+        conversation_title: m.conversations?.title ?? null,
+        match_type: 'message'
+      }));
     } catch (e) {
       console.warn('[SearchService] Local messages query error:', e.message);
     }
@@ -138,21 +157,24 @@ export class SearchService {
    * Save a search query to search_history.
    */
   static async saveSearchQuery({ userId = 'user_default', query, resultCount = 0 }) {
-    const pool = getPool();
+    const prisma = getPrisma();
     const id = crypto.randomUUID();
+    const fiveSecondsAgo = new Date(Date.now() - 5000);
 
     // Avoid duplicate rapid saves for the exact same query within 5 seconds
-    const [recent] = await pool.query(
-      `SELECT id FROM search_history 
-       WHERE user_id = ? AND query = ? AND created_at >= (NOW() - INTERVAL 5 SECOND)`,
-      [userId, query]
-    );
+    const recent = await prisma.search_history.findFirst({
+      where: {
+        user_id: userId,
+        query,
+        created_at: { gte: fiveSecondsAgo }
+      },
+      select: { id: true }
+    });
 
-    if (recent.length === 0) {
-      await pool.query(
-        'INSERT INTO search_history (id, user_id, query, result_count) VALUES (?, ?, ?, ?)',
-        [id, userId, query, resultCount]
-      );
+    if (!recent) {
+      await prisma.search_history.create({
+        data: { id, user_id: userId, query, result_count: resultCount }
+      });
     }
   }
 
@@ -160,24 +182,23 @@ export class SearchService {
    * Get recent search history for a user.
    */
   static async getSearchHistory(userId = 'user_default', limit = 15) {
-    const pool = getPool();
-    const [rows] = await pool.query(
-      `SELECT id, query, result_count, created_at 
-       FROM search_history 
-       WHERE user_id = ? 
-       ORDER BY created_at DESC 
-       LIMIT ?`,
-      [userId, parseInt(limit, 10)]
-    );
-    return rows;
+    const prisma = getPrisma();
+    return prisma.search_history.findMany({
+      where: { user_id: userId },
+      select: { id: true, query: true, result_count: true, created_at: true },
+      orderBy: { created_at: 'desc' },
+      take: parseInt(limit, 10)
+    });
   }
 
   /**
    * Delete a single search history item.
    */
   static async deleteSearchHistoryItem(id, userId = 'user_default') {
-    const pool = getPool();
-    await pool.query('DELETE FROM search_history WHERE id = ? AND user_id = ?', [id, userId]);
+    const prisma = getPrisma();
+    await prisma.search_history.deleteMany({
+      where: { id, user_id: userId }
+    });
     return { success: true, id };
   }
 
@@ -185,8 +206,10 @@ export class SearchService {
    * Clear all search history for a user.
    */
   static async clearSearchHistory(userId = 'user_default') {
-    const pool = getPool();
-    await pool.query('DELETE FROM search_history WHERE user_id = ?', [userId]);
+    const prisma = getPrisma();
+    await prisma.search_history.deleteMany({
+      where: { user_id: userId }
+    });
     return { success: true };
   }
 }

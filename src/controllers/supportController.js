@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import crypto from 'crypto';
 
 export class SupportController {
@@ -7,12 +7,12 @@ export class SupportController {
    */
   static async listUserTickets(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userId = req.user?.id || 'usr_creator';
-      const [rows] = await pool.query(
-        'SELECT * FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC',
-        [userId]
-      );
+      const rows = await prisma.support_tickets.findMany({
+        where: { user_id: userId },
+        orderBy: { created_at: 'desc' }
+      });
       return res.status(200).json({ success: true, tickets: rows });
     } catch (err) {
       console.error('[SupportController] listUserTickets error:', err.message);
@@ -25,7 +25,7 @@ export class SupportController {
    */
   static async createTicket(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userId = req.user?.id || 'usr_creator';
       const userEmail = req.user?.email || 'creator@zunme.ai';
       const userName = req.user?.name || 'Creator User';
@@ -36,11 +36,19 @@ export class SupportController {
       }
 
       const id = 'tkt_' + crypto.randomBytes(4).toString('hex');
-      await pool.query(
-        `INSERT INTO support_tickets (id, user_id, user_email, user_name, subject, category, status, priority, message)
-         VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)`,
-        [id, userId, userEmail, userName, subject, category || 'Technical', priority || 'Medium', message]
-      );
+      await prisma.support_tickets.create({
+        data: {
+          id,
+          user_id: userId,
+          user_email: userEmail,
+          user_name: userName,
+          subject,
+          category: category || 'Technical',
+          status: 'OPEN',
+          priority: priority || 'Medium',
+          message
+        }
+      });
 
       return res.status(201).json({
         success: true,
@@ -63,23 +71,26 @@ export class SupportController {
    */
   static async getTicket(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { id } = req.params;
       const userId = req.user?.id;
       const userRole = (req.user?.role || 'USER').toUpperCase();
-      const [tRows] = await pool.query('SELECT * FROM support_tickets WHERE id = ?', [id]);
-      if (tRows.length === 0) {
+      const ticket = await prisma.support_tickets.findUnique({ where: { id } });
+      if (!ticket) {
         return res.status(404).json({ success: false, error: 'Ticket not found.' });
       }
-      if (userRole !== 'ADMIN' && userRole !== 'SUPER_ADMIN' && tRows[0].user_id !== userId) {
+      if (userRole !== 'ADMIN' && userRole !== 'SUPER_ADMIN' && ticket.user_id !== userId) {
         return res.status(404).json({ success: false, error: 'Ticket not found.' });
       }
 
-      const [mRows] = await pool.query('SELECT * FROM support_messages WHERE ticket_id = ? ORDER BY created_at ASC', [id]);
+      const mRows = await prisma.support_messages.findMany({
+        where: { ticket_id: id },
+        orderBy: { created_at: 'asc' }
+      });
 
       return res.status(200).json({
         success: true,
-        ticket: tRows[0],
+        ticket,
         messages: mRows
       });
     } catch (err) {
@@ -92,7 +103,7 @@ export class SupportController {
    */
   static async addMessage(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { id } = req.params;
       const { message } = req.body;
       const senderId = req.user?.id;
@@ -102,24 +113,34 @@ export class SupportController {
         return res.status(400).json({ success: false, error: 'Message cannot be empty.' });
       }
 
-      const [tRows] = await pool.query('SELECT user_id FROM support_tickets WHERE id = ?', [id]);
-      if (tRows.length === 0) {
+      const ticket = await prisma.support_tickets.findUnique({
+        where: { id },
+        select: { user_id: true }
+      });
+      if (!ticket) {
         return res.status(404).json({ success: false, error: 'Ticket not found.' });
       }
-      if (senderRole !== 'ADMIN' && senderRole !== 'SUPER_ADMIN' && tRows[0].user_id !== senderId) {
+      if (senderRole !== 'ADMIN' && senderRole !== 'SUPER_ADMIN' && ticket.user_id !== senderId) {
         return res.status(404).json({ success: false, error: 'Ticket not found.' });
       }
 
       const msgId = 'tmsg_' + crypto.randomBytes(6).toString('hex');
-      await pool.query(
-        `INSERT INTO support_messages (id, ticket_id, sender_id, sender_role, message)
-         VALUES (?, ?, ?, ?, ?)`,
-        [msgId, id, senderId, senderRole, message.trim()]
-      );
+      await prisma.support_messages.create({
+        data: {
+          id: msgId,
+          ticket_id: id,
+          sender_id: senderId,
+          sender_role: senderRole,
+          message: message.trim()
+        }
+      });
 
       // If sender is admin, update status to IN_PROGRESS
       if (senderRole === 'ADMIN' || senderRole === 'SUPER_ADMIN') {
-        await pool.query("UPDATE support_tickets SET status = 'IN_PROGRESS' WHERE id = ?", [id]);
+        await prisma.support_tickets.update({
+          where: { id },
+          data: { status: 'IN_PROGRESS' }
+        });
       }
 
       return res.status(201).json({ success: true, messageId: msgId });
@@ -133,7 +154,7 @@ export class SupportController {
    */
   static async adminListTickets(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { status, priority, category, search } = req.query;
 
       const ALLOWED_STATUSES = ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'];
@@ -146,33 +167,25 @@ export class SupportController {
         return res.status(400).json({ success: false, error: 'Invalid priority filter.' });
       }
 
-      let query = 'SELECT * FROM support_tickets WHERE 1=1';
-      const params = [];
-
-      if (status && status !== 'ALL') {
-        query += ' AND status = ?';
-        params.push(status);
-      }
-
-      if (priority && priority !== 'ALL') {
-        query += ' AND priority = ?';
-        params.push(priority);
-      }
-
-      if (category && category !== 'ALL') {
-        query += ' AND category = ?';
-        params.push(category);
-      }
-
+      const where = {};
+      if (status && status !== 'ALL') where.status = String(status);
+      if (priority && priority !== 'ALL') where.priority = String(priority);
+      if (category && category !== 'ALL') where.category = String(category);
       if (search && String(search).trim()) {
-        query += ' AND (id LIKE ? OR subject LIKE ? OR message LIKE ? OR user_email LIKE ? OR user_name LIKE ?)';
-        const wild = `%${String(search).trim()}%`;
-        params.push(wild, wild, wild, wild, wild);
+        const q = String(search).trim();
+        where.OR = [
+          { id: { contains: q } },
+          { subject: { contains: q } },
+          { message: { contains: q } },
+          { user_email: { contains: q } },
+          { user_name: { contains: q } }
+        ];
       }
 
-      query += ' ORDER BY created_at DESC';
-
-      const [rows] = await pool.query(query, params);
+      const rows = await prisma.support_tickets.findMany({
+        where,
+        orderBy: { created_at: 'desc' }
+      });
       return res.status(200).json({ success: true, tickets: rows });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
@@ -181,7 +194,7 @@ export class SupportController {
 
   static async adminUpdateTicket(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { id } = req.params;
       const { status, priority } = req.body || {};
 
@@ -201,22 +214,19 @@ export class SupportController {
         return res.status(400).json({ success: false, error: `Invalid priority. Allowed: ${ALLOWED_PRIORITIES.join(', ')}` });
       }
 
-      const [existingRows] = await pool.query(
-        'SELECT id, status, priority FROM support_tickets WHERE id = ? LIMIT 1',
-        [id]
-      );
-      if (!existingRows || existingRows.length === 0) {
+      const prev = await prisma.support_tickets.findUnique({
+        where: { id },
+        select: { id: true, status: true, priority: true }
+      });
+      if (!prev) {
         return res.status(404).json({ success: false, error: 'Support ticket not found.' });
       }
-      const prev = existingRows[0];
 
-      await pool.query(
-        `UPDATE support_tickets
-         SET status = COALESCE(?, status),
-             priority = COALESCE(?, priority)
-         WHERE id = ?`,
-        [status ?? null, priority ?? null, id]
-      );
+      const updateData = {};
+      if (status !== undefined) updateData.status = status;
+      if (priority !== undefined) updateData.priority = priority;
+
+      await prisma.support_tickets.update({ where: { id }, data: updateData });
 
       const nextStatus = status ?? prev.status;
       const nextPriority = priority ?? prev.priority;
@@ -227,11 +237,17 @@ export class SupportController {
         const role = String(req.user?.role || 'ADMIN').slice(0, 64);
         const resource = `support_ticket:${id} (${prev.status} -> ${nextStatus})`.slice(0, 255);
         const ipAddress = String(req.ip || '127.0.0.1').slice(0, 64);
-        await pool.query(
-          `INSERT INTO settings_audit_logs (id, actor, role, action, resource, ip_address, status)
-           VALUES (?, ?, ?, 'SUPPORT_TICKET_STATUS_UPDATED', ?, ?, 'SUCCESS')`,
-          [auditId, actor, role, resource, ipAddress]
-        );
+        await prisma.settings_audit_logs.create({
+          data: {
+            id: auditId,
+            actor,
+            role,
+            action: 'SUPPORT_TICKET_STATUS_UPDATED',
+            resource,
+            ip_address: ipAddress,
+            status: 'SUCCESS'
+          }
+        });
       }
 
       return res.status(200).json({ success: true, id, status: nextStatus, priority: nextPriority });

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 
 const ALLOWED_FORMATS = new Set(['VIDEO', 'PHONE', 'GROUP']);
 
@@ -40,49 +40,45 @@ export const B4bBookingController = {
       const rawKey = req.headers?.['idempotency-key'] || body.idempotencyKey || null;
       const idempotencyKey = rawKey ? String(rawKey).slice(0, 128) : null;
 
-      const pool = getPool();
+      const prisma = getPrisma();
 
       if (idempotencyKey) {
-        const [existing] = await pool.query(
-          'SELECT * FROM b4b_bookings WHERE user_id = ? AND idempotency_key = ? LIMIT 1',
-          [userId, idempotencyKey]
-        );
-        if (existing && existing.length > 0) {
+        const existing = await prisma.b4b_bookings.findFirst({
+          where: { user_id: userId, idempotency_key: idempotencyKey }
+        });
+        if (existing) {
           return res.status(200).json({
             success: true,
             duplicate: true,
-            booking: existing[0]
+            booking: existing
           });
         }
       }
 
       const bookingId = `b4b_${crypto.randomUUID().slice(0, 12)}`;
-      await pool.query(
-        `INSERT INTO b4b_bookings
-          (id, user_id, organization_id, brand_name, topic, preferred_date, preferred_time, format, team_size, contact_name, contact_email, contact_phone, notes, status, idempotency_key)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?)`,
-        [
-          bookingId,
-          userId,
-          organizationId,
-          brandName,
+      const created = await prisma.b4b_bookings.create({
+        data: {
+          id: bookingId,
+          user_id: userId,
+          organization_id: organizationId,
+          brand_name: brandName,
           topic,
-          preferredDate,
-          preferredTime,
+          preferred_date: preferredDate,
+          preferred_time: preferredTime,
           format,
-          teamSize,
-          contactName,
-          contactEmail,
-          contactPhone,
+          team_size: teamSize,
+          contact_name: contactName,
+          contact_email: contactEmail,
+          contact_phone: contactPhone,
           notes,
-          idempotencyKey
-        ]
-      );
+          status: 'CONFIRMED',
+          idempotency_key: idempotencyKey
+        }
+      });
 
-      const [rows] = await pool.query('SELECT * FROM b4b_bookings WHERE id = ? LIMIT 1', [bookingId]);
       return res.status(201).json({
         success: true,
-        booking: rows?.[0] || {
+        booking: created || {
           id: bookingId,
           user_id: userId,
           organization_id: organizationId,
@@ -111,14 +107,16 @@ export const B4bBookingController = {
         return res.status(401).json({ success: false, error: 'Authentication required.' });
       }
 
-      const pool = getPool();
+      const prisma = getPrisma();
       const limit = Math.min(Math.max(parseInt(req.query?.limit, 10) || 50, 1), 100);
       const offset = Math.max(parseInt(req.query?.offset, 10) || 0, 0);
 
-      const [rows] = await pool.query(
-        'SELECT * FROM b4b_bookings WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?',
-        [userId, limit, offset]
-      );
+      const rows = await prisma.b4b_bookings.findMany({
+        where: { user_id: userId },
+        orderBy: { created_at: 'desc' },
+        take: limit,
+        skip: offset
+      });
 
       return res.status(200).json({ success: true, bookings: rows || [] });
     } catch (err) {
@@ -134,9 +132,8 @@ export const B4bBookingController = {
       }
 
       const { id } = req.params;
-      const pool = getPool();
-      const [rows] = await pool.query('SELECT * FROM b4b_bookings WHERE id = ? LIMIT 1', [id]);
-      const booking = rows?.[0];
+      const prisma = getPrisma();
+      const booking = await prisma.b4b_bookings.findUnique({ where: { id } });
 
       if (!booking) {
         return res.status(404).json({ success: false, error: 'Booking not found.' });

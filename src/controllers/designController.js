@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 
 function formatDesignRow(r) {
@@ -47,19 +47,14 @@ export class DesignController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { category, search } = req.query || {};
-      const pool = getPool();
-      let sql = 'SELECT * FROM designs WHERE user_id = ?';
-      const params = [userId];
-      if (category && category !== 'all') {
-        sql += ' AND category = ?';
-        params.push(String(category));
-      }
-      if (search && String(search).trim()) {
-        sql += ' AND title LIKE ?';
-        params.push(`%${String(search).trim()}%`);
-      }
-      sql += ' ORDER BY updated_at DESC';
-      const [rows] = await pool.query(sql, params);
+      const prisma = getPrisma();
+      const where = { user_id: userId };
+      if (category && category !== 'all') where.category = String(category);
+      if (search && String(search).trim()) where.title = { contains: String(search).trim() };
+      const rows = await prisma.designs.findMany({
+        where,
+        orderBy: { updated_at: 'desc' }
+      });
       const designs = (rows || []).map(formatDesignRow);
       return res.status(200).json({ success: true, designs, count: designs.length });
     } catch (err) {
@@ -72,15 +67,14 @@ export class DesignController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { designId } = req.params;
-      const pool = getPool();
-      const [rows] = await pool.query(
-        'SELECT * FROM designs WHERE id = ? AND user_id = ? LIMIT 1',
-        [designId, userId]
-      );
-      if (!rows || rows.length === 0) {
+      const prisma = getPrisma();
+      const row = await prisma.designs.findFirst({
+        where: { id: designId, user_id: userId }
+      });
+      if (!row) {
         return res.status(404).json({ success: false, error: 'Design not found.' });
       }
-      return res.status(200).json({ success: true, design: formatDesignRow(rows[0]) });
+      return res.status(200).json({ success: true, design: formatDesignRow(row) });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to load design.' });
     }
@@ -104,40 +98,39 @@ export class DesignController {
         return res.status(400).json({ success: false, error: 'Valid positive width and height are required.' });
       }
 
-      const pool = getPool();
+      const prisma = getPrisma();
       const brandId = body.brandId ? String(body.brandId).trim() : null;
       if (brandId) {
-        const [bRows] = await pool.query('SELECT id FROM brands WHERE id = ? AND user_id = ? LIMIT 1', [brandId, userId]);
-        if (!bRows || bRows.length === 0) {
+        const bRow = await prisma.brands.findFirst({
+          where: { id: brandId, user_id: userId },
+          select: { id: true }
+        });
+        if (!bRow) {
           return res.status(404).json({ success: false, error: 'Referenced brand not found.' });
         }
       }
 
       const id = 'des_' + crypto.randomBytes(6).toString('hex');
-      await pool.query(
-        `INSERT INTO designs
-         (id, user_id, brand_id, brand_name, template_id, template_name, title, category, width, height, aspect_label, thumbnail_url, document_json, tags_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
+      const created = await prisma.designs.create({
+        data: {
           id,
-          userId,
-          brandId,
-          body.brandName ? String(body.brandName).slice(0, 160) : null,
-          body.templateId ? String(body.templateId).slice(0, 64) : null,
-          body.templateName ? String(body.templateName).slice(0, 160) : null,
+          user_id: userId,
+          brand_id: brandId,
+          brand_name: body.brandName ? String(body.brandName).slice(0, 160) : null,
+          template_id: body.templateId ? String(body.templateId).slice(0, 64) : null,
+          template_name: body.templateName ? String(body.templateName).slice(0, 160) : null,
           title,
-          String(body.category || 'social').slice(0, 64),
-          Math.round(width),
-          Math.round(height),
-          String(body.aspectLabel || '1:1').slice(0, 64),
-          body.thumbnailUrl ? String(body.thumbnailUrl) : null,
-          JSON.stringify(body.document),
-          Array.isArray(body.tags) ? JSON.stringify(body.tags) : null
-        ]
-      );
+          category: String(body.category || 'social').slice(0, 64),
+          width: Math.round(width),
+          height: Math.round(height),
+          aspect_label: String(body.aspectLabel || '1:1').slice(0, 64),
+          thumbnail_url: body.thumbnailUrl ? String(body.thumbnailUrl) : null,
+          document_json: JSON.stringify(body.document),
+          tags_json: Array.isArray(body.tags) ? JSON.stringify(body.tags) : null
+        }
+      });
 
-      const [rows] = await pool.query('SELECT * FROM designs WHERE id = ? LIMIT 1', [id]);
-      return res.status(201).json({ success: true, design: formatDesignRow(rows[0]) });
+      return res.status(201).json({ success: true, design: formatDesignRow(created) });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to create design.' });
     }
@@ -149,16 +142,14 @@ export class DesignController {
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { designId } = req.params;
       const body = req.body || {};
-      const pool = getPool();
+      const prisma = getPrisma();
 
-      const [existingRows] = await pool.query(
-        'SELECT * FROM designs WHERE id = ? AND user_id = ? LIMIT 1',
-        [designId, userId]
-      );
-      if (!existingRows || existingRows.length === 0) {
+      const ex = await prisma.designs.findFirst({
+        where: { id: designId, user_id: userId }
+      });
+      if (!ex) {
         return res.status(404).json({ success: false, error: 'Design not found.' });
       }
-      const ex = existingRows[0];
 
       if (body.expectedUpdatedAt && !body.forceOverwrite) {
         const currentIso = new Date(ex.updated_at).toISOString();
@@ -176,35 +167,22 @@ export class DesignController {
         return res.status(400).json({ success: false, error: 'title must be non-empty (max 255 chars).' });
       }
 
-      await pool.query(
-        `UPDATE designs SET
-           title = ?,
-           category = ?,
-           brand_id = ?,
-           width = ?,
-           height = ?,
-           aspect_label = ?,
-           thumbnail_url = ?,
-           document_json = ?,
-           tags_json = ?
-         WHERE id = ? AND user_id = ?`,
-        [
-          nextTitle,
-          body.category !== undefined ? String(body.category).slice(0, 64) : ex.category,
-          body.brandId !== undefined ? (body.brandId ? String(body.brandId) : null) : ex.brand_id,
-          body.width !== undefined ? Math.round(Number(body.width)) : ex.width,
-          body.height !== undefined ? Math.round(Number(body.height)) : ex.height,
-          body.aspectLabel !== undefined ? String(body.aspectLabel).slice(0, 64) : ex.aspect_label,
-          body.thumbnailUrl !== undefined ? (body.thumbnailUrl ? String(body.thumbnailUrl) : null) : ex.thumbnail_url,
-          body.document !== undefined ? JSON.stringify(body.document) : ex.document_json,
-          body.tags !== undefined ? JSON.stringify(body.tags) : ex.tags_json,
-          designId,
-          userId
-        ]
-      );
+      const updated = await prisma.designs.update({
+        where: { id: designId },
+        data: {
+          title: nextTitle,
+          category: body.category !== undefined ? String(body.category).slice(0, 64) : ex.category,
+          brand_id: body.brandId !== undefined ? (body.brandId ? String(body.brandId) : null) : ex.brand_id,
+          width: body.width !== undefined ? Math.round(Number(body.width)) : ex.width,
+          height: body.height !== undefined ? Math.round(Number(body.height)) : ex.height,
+          aspect_label: body.aspectLabel !== undefined ? String(body.aspectLabel).slice(0, 64) : ex.aspect_label,
+          thumbnail_url: body.thumbnailUrl !== undefined ? (body.thumbnailUrl ? String(body.thumbnailUrl) : null) : ex.thumbnail_url,
+          document_json: body.document !== undefined ? JSON.stringify(body.document) : ex.document_json,
+          tags_json: body.tags !== undefined ? JSON.stringify(body.tags) : ex.tags_json
+        }
+      });
 
-      const [updatedRows] = await pool.query('SELECT * FROM designs WHERE id = ? LIMIT 1', [designId]);
-      return res.status(200).json({ success: true, design: formatDesignRow(updatedRows[0]) });
+      return res.status(200).json({ success: true, design: formatDesignRow(updated) });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to update design.' });
     }
@@ -215,43 +193,37 @@ export class DesignController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { designId } = req.params;
-      const pool = getPool();
+      const prisma = getPrisma();
 
-      const [rows] = await pool.query(
-        'SELECT * FROM designs WHERE id = ? AND user_id = ? LIMIT 1',
-        [designId, userId]
-      );
-      if (!rows || rows.length === 0) {
+      const src = await prisma.designs.findFirst({
+        where: { id: designId, user_id: userId }
+      });
+      if (!src) {
         return res.status(404).json({ success: false, error: 'Design not found.' });
       }
-      const src = rows[0];
       const newId = 'des_' + crypto.randomBytes(6).toString('hex');
       const copyTitle = `${src.title} (Copy)`.slice(0, 255);
 
-      await pool.query(
-        `INSERT INTO designs
-         (id, user_id, brand_id, brand_name, template_id, template_name, title, category, width, height, aspect_label, thumbnail_url, document_json, tags_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          newId,
-          userId,
-          src.brand_id,
-          src.brand_name,
-          src.template_id,
-          src.template_name,
-          copyTitle,
-          src.category,
-          src.width,
-          src.height,
-          src.aspect_label,
-          src.thumbnail_url,
-          src.document_json,
-          src.tags_json
-        ]
-      );
+      const created = await prisma.designs.create({
+        data: {
+          id: newId,
+          user_id: userId,
+          brand_id: src.brand_id,
+          brand_name: src.brand_name,
+          template_id: src.template_id,
+          template_name: src.template_name,
+          title: copyTitle,
+          category: src.category,
+          width: src.width,
+          height: src.height,
+          aspect_label: src.aspect_label,
+          thumbnail_url: src.thumbnail_url,
+          document_json: src.document_json,
+          tags_json: src.tags_json
+        }
+      });
 
-      const [createdRows] = await pool.query('SELECT * FROM designs WHERE id = ? LIMIT 1', [newId]);
-      return res.status(201).json({ success: true, design: formatDesignRow(createdRows[0]) });
+      return res.status(201).json({ success: true, design: formatDesignRow(created) });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to duplicate design.' });
     }
@@ -262,9 +234,9 @@ export class DesignController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { designId } = req.params;
-      const pool = getPool();
-      const [result] = await pool.query('DELETE FROM designs WHERE id = ? AND user_id = ?', [designId, userId]);
-      if (!result || result.affectedRows === 0) {
+      const prisma = getPrisma();
+      const result = await prisma.designs.deleteMany({ where: { id: designId, user_id: userId } });
+      if (!result || result.count === 0) {
         return res.status(404).json({ success: false, error: 'Design not found.' });
       }
       return res.status(200).json({ success: true, id: designId });
@@ -277,11 +249,11 @@ export class DesignController {
     try {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
-      const pool = getPool();
-      const [rows] = await pool.query(
-        'SELECT * FROM design_assets WHERE user_id = ? ORDER BY created_at DESC',
-        [userId]
-      );
+      const prisma = getPrisma();
+      const rows = await prisma.design_assets.findMany({
+        where: { user_id: userId },
+        orderBy: { created_at: 'desc' }
+      });
       const assets = (rows || []).map(formatDesignAssetRow);
       return res.status(200).json({ success: true, assets, count: assets.length });
     } catch (err) {
@@ -301,7 +273,7 @@ export class DesignController {
       const id = 'dasset_' + crypto.randomBytes(6).toString('hex');
       const assetUrl = `/uploads/${file.filename}`;
       const fileSize = Number(file.size || 0);
-      const pool = getPool();
+      const prisma = getPrisma();
 
       let quotaReserved = false;
       if (fileSize > 0) {
@@ -318,12 +290,19 @@ export class DesignController {
         }
       }
 
+      let createdAsset;
       try {
-        await pool.query(
-          `INSERT INTO design_assets (id, user_id, design_id, title, asset_url, mime_type, file_size)
-           VALUES (?, ?, NULL, ?, ?, ?, ?)`,
-          [id, userId, title.slice(0, 255), assetUrl, file.mimetype || null, fileSize]
-        );
+        createdAsset = await prisma.design_assets.create({
+          data: {
+            id,
+            user_id: userId,
+            design_id: null,
+            title: title.slice(0, 255),
+            asset_url: assetUrl,
+            mime_type: file.mimetype || null,
+            file_size: fileSize
+          }
+        });
       } catch (dbErr) {
         if (quotaReserved) {
           await QuotaService.releaseQuota(userId, 'storage', fileSize).catch(() => {});
@@ -331,8 +310,7 @@ export class DesignController {
         throw dbErr;
       }
 
-      const [rows] = await pool.query('SELECT * FROM design_assets WHERE id = ? LIMIT 1', [id]);
-      return res.status(201).json({ success: true, asset: formatDesignAssetRow(rows[0]) });
+      return res.status(201).json({ success: true, asset: formatDesignAssetRow(createdAsset) });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to upload design asset.' });
     }
@@ -343,16 +321,16 @@ export class DesignController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { assetId } = req.params;
-      const pool = getPool();
-      const [existingRows] = await pool.query(
-        'SELECT file_size FROM design_assets WHERE id = ? AND user_id = ? LIMIT 1',
-        [assetId, userId]
-      );
-      const [result] = await pool.query('DELETE FROM design_assets WHERE id = ? AND user_id = ?', [assetId, userId]);
-      if (!result || result.affectedRows === 0) {
+      const prisma = getPrisma();
+      const existing = await prisma.design_assets.findFirst({
+        where: { id: assetId, user_id: userId },
+        select: { file_size: true }
+      });
+      const result = await prisma.design_assets.deleteMany({ where: { id: assetId, user_id: userId } });
+      if (!result || result.count === 0) {
         return res.status(404).json({ success: false, error: 'Design asset not found.' });
       }
-      const deletedSize = Number(existingRows?.[0]?.file_size || 0);
+      const deletedSize = Number(existing?.file_size || 0);
       if (deletedSize > 0) {
         await QuotaService.releaseQuota(userId, 'storage', deletedSize).catch(() => {});
       }

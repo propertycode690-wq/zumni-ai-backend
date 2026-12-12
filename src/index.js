@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { config } from './config/index.js';
 import { runMigrations } from './db/migrate.js';
 import { closePool } from './db/pool.js';
+import { disconnectPrisma } from './db/prisma.js';
 import { initializeQueueServices, closeAllQueueServices } from './services/queue/index.js';
 import { startSocialScheduler, stopSocialScheduler } from './services/social/socialSchedulerService.js';
 
@@ -36,6 +37,7 @@ async function bootstrap() {
       server.close(async () => {
         stopSocialScheduler();
         await closeAllQueueServices();
+        await disconnectPrisma();
         await closePool();
         console.log('[Shutdown] Database connections closed. Process exited.');
         process.exit(0);

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 
 export class AttachmentService {
   /**
@@ -16,18 +16,24 @@ export class AttachmentService {
     fileSize,
     storagePath
   }) {
-    const pool = getPool();
+    const prisma = getPrisma();
     const attId = id || crypto.randomUUID();
 
-    await pool.query(
-      `INSERT INTO attachments (id, conversation_id, message_id, filename, original_name, mime_type, file_size, storage_path)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [attId, conversationId, messageId, filename, originalName, mimeType, fileSize, storagePath]
-    );
+    const created = await prisma.attachments.create({
+      data: {
+        id: attId,
+        conversation_id: conversationId,
+        message_id: messageId,
+        filename,
+        original_name: originalName,
+        mime_type: mimeType,
+        file_size: fileSize,
+        storage_path: storagePath
+      }
+    });
 
-    const [rows] = await pool.query('SELECT * FROM attachments WHERE id = ?', [attId]);
     return {
-      ...rows[0],
+      ...created,
       url: `/api/attachments/${attId}/file`
     };
   }
@@ -37,33 +43,31 @@ export class AttachmentService {
    */
   static async linkAttachmentsToMessage(attachmentIds = [], messageId) {
     if (!attachmentIds || attachmentIds.length === 0) return;
-    const pool = getPool();
-    const placeholders = attachmentIds.map(() => '?').join(',');
-    await pool.query(
-      `UPDATE attachments SET message_id = ? WHERE id IN (${placeholders})`,
-      [messageId, ...attachmentIds]
-    );
+    const prisma = getPrisma();
+    await prisma.attachments.updateMany({
+      where: { id: { in: attachmentIds } },
+      data: { message_id: messageId }
+    });
   }
 
   /**
    * Get attachment by ID with ownership check.
    */
   static async getAttachmentById(id, userId = 'user_default') {
-    const pool = getPool();
-    const [rows] = await pool.query(
-      `SELECT a.* 
-       FROM attachments a
-       JOIN conversations c ON a.conversation_id = c.id
-       WHERE a.id = ? AND c.user_id = ?`,
-      [id, userId]
-    );
+    const prisma = getPrisma();
+    const row = await prisma.attachments.findFirst({
+      where: {
+        id,
+        conversations: { user_id: userId }
+      }
+    });
 
-    if (rows.length === 0) {
+    if (!row) {
       return null;
     }
 
     return {
-      ...rows[0],
+      ...row,
       url: `/api/attachments/${id}/file`
     };
   }
@@ -72,22 +76,22 @@ export class AttachmentService {
    * Delete attachment from DB and disk.
    */
   static async deleteAttachment(id, userId = 'user_default') {
-    const pool = getPool();
-    const [rows] = await pool.query(
-      `SELECT a.storage_path 
-       FROM attachments a
-       JOIN conversations c ON a.conversation_id = c.id
-       WHERE a.id = ? AND c.user_id = ?`,
-      [id, userId]
-    );
+    const prisma = getPrisma();
+    const row = await prisma.attachments.findFirst({
+      where: {
+        id,
+        conversations: { user_id: userId }
+      },
+      select: { storage_path: true }
+    });
 
-    if (rows.length === 0) {
+    if (!row) {
       throw new Error('Attachment not found or unauthorized');
     }
 
-    const { storage_path } = rows[0];
+    const { storage_path } = row;
 
-    await pool.query('DELETE FROM attachments WHERE id = ?', [id]);
+    await prisma.attachments.delete({ where: { id } });
 
     try {
       await fs.unlink(storage_path);

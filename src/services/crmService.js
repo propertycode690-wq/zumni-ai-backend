@@ -1,5 +1,20 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
+
+function getPool() {
+  const prisma = getPrisma();
+  return {
+    async query(sql, params = []) {
+      const trimmed = String(sql).trimStart().toUpperCase();
+      if (trimmed.startsWith('SELECT') || trimmed.startsWith('SHOW') || trimmed.startsWith('WITH')) {
+        const rows = await prisma.$queryRawUnsafe(sql, ...(Array.isArray(params) ? params : [params]));
+        return [rows];
+      }
+      const affectedRows = await prisma.$executeRawUnsafe(sql, ...(Array.isArray(params) ? params : [params]));
+      return [{ affectedRows }];
+    }
+  };
+}
 
 export const VALID_CONTACT_TYPES = ['LEAD', 'CUSTOMER', 'PARTNER', 'VENDOR'];
 export const VALID_DEAL_STAGES = [

@@ -1,6 +1,6 @@
 import { AuthService } from '../services/authService.js';
 import { PlatformSettingsService } from '../services/platformSettingsService.js';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { config } from '../config/index.js';
 
 export class AuthController {
@@ -161,12 +161,13 @@ export class AuthController {
         return res.status(400).json({ success: false, error: 'Invalid persona identifier.' });
       }
 
-      const pool = getPool();
-      const [rows] = await pool.query('SELECT * FROM users WHERE email = ?', [mappedPersona.email]);
-      if (rows.length === 0) {
+      const prisma = getPrisma();
+      const user = await prisma.users.findUnique({
+        where: { email: mappedPersona.email }
+      });
+      if (!user) {
         return res.status(404).json({ success: false, error: 'Persona account not found in database.' });
       }
-      const user = rows[0];
       if (AuthService.isSuspended(user)) {
         return res.status(403).json({
           success: false,

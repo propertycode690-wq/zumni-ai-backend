@@ -7,7 +7,7 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { config } from '../config/index.js';
 import { getAiProvider } from './ai/index.js';
 
@@ -115,17 +115,25 @@ export class OfficeChartsService {
       throw new Error('userId, title, and content are required');
     }
 
-    const pool = getPool();
+    const prisma = getPrisma();
     const id = 'off_' + crypto.randomBytes(6).toString('hex');
     const safePreview = previewText || content.slice(0, 160) + '...';
     const metaStr = sourceMetadata ? JSON.stringify(sourceMetadata) : null;
     const tagsStr = tags && tags.length ? JSON.stringify(tags) : JSON.stringify([contentType || 'OFFICE']);
 
-    await pool.query(
-      `INSERT INTO library_items (id, user_id, folder_id, title, content_type, content, preview_text, source_metadata, tags)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, userId, folderId, title, contentType || 'OFFICE', content, safePreview, metaStr, tagsStr]
-    );
+    await prisma.library_items.create({
+      data: {
+        id,
+        user_id: userId,
+        folder_id: folderId,
+        title,
+        content_type: contentType || 'OFFICE',
+        content,
+        preview_text: safePreview,
+        source_metadata: metaStr,
+        tags: tagsStr
+      }
+    });
 
     return {
       id,

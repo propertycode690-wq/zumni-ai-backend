@@ -8,7 +8,7 @@ import { isRedisReady } from '../services/queue/redisConnection.js';
 import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 import { MessageService } from '../services/messageService.js';
 import { ConversationService } from '../services/conversationService.js';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { config } from '../config/index.js';
 
 export const ImageController = {
@@ -102,11 +102,11 @@ export const ImageController = {
         });
 
         // Persist authoritative job state in MySQL image_jobs
-        const pool = getPool();
-        await pool.query(
+        const prisma = getPrisma();
+        await prisma.$executeRawUnsafe(
           `INSERT IGNORE INTO image_jobs (id, user_id, prompt, model, status)
            VALUES (?, ?, ?, ?, 'PENDING')`,
-          [String(job.id), userId, trimmedPrompt, req.body?.model || null]
+          String(job.id), userId, trimmedPrompt, req.body?.model || null
         );
 
         if (!isRedisReady()) {
@@ -241,16 +241,22 @@ export const ImageController = {
       const sidecarPath = path.join(uploadsDir, `${safeFilename}.meta.json`);
 
       // Check MySQL image_jobs first (authoritative store)
-      const pool = getPool();
-      const [jobRows] = await pool.query(
-        `SELECT user_id, output_storage_provider, output_storage_key, output_url
-         FROM image_jobs
-         WHERE output_storage_key = ? OR output_url LIKE ?
-         LIMIT 1`,
-        [safeFilename, `%/${safeFilename}`]
-      );
-      if (jobRows && jobRows.length > 0) {
-        const dbJob = jobRows[0];
+      const prisma = getPrisma();
+      const dbJob = await prisma.image_jobs.findFirst({
+        where: {
+          OR: [
+            { output_storage_key: safeFilename },
+            { output_url: { endsWith: `/${safeFilename}` } }
+          ]
+        },
+        select: {
+          user_id: true,
+          output_storage_provider: true,
+          output_storage_key: true,
+          output_url: true
+        }
+      });
+      if (dbJob) {
         if (!isAdmin && dbJob.user_id !== userId) {
           return res.status(404).json({ success: false, error: 'Generated image not found.' });
         }
@@ -269,14 +275,14 @@ export const ImageController = {
           return res.status(404).json({ success: false, error: 'Generated image not found.' });
         }
       } else {
-        const pool = getPool();
-        const [rows] = await pool.query(
+        const prisma = getPrisma();
+        const rows = await prisma.$queryRawUnsafe(
           `SELECT user_id FROM library_items
            WHERE content_type = 'IMAGE'
              AND JSON_UNQUOTE(JSON_EXTRACT(source_metadata, '$.filename')) = ?
            ORDER BY created_at ASC
            LIMIT 1`,
-          [safeFilename]
+          safeFilename
         );
 
         if (rows.length === 0 || (!isAdmin && rows[0].user_id !== userId)) {

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrismaPool as getPool } from '../db/prisma.js';
 import { AuthService } from '../services/authService.js';
 
 export class AdminController {

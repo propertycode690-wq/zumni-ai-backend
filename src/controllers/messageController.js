@@ -7,7 +7,7 @@ import { MemoryService } from '../services/memoryService.js';
 import { AdvancedMemoryService } from '../ai/memory/advancedMemoryService.js';
 import { ConversationSummarizer } from '../ai/memory/conversationSummarizer.js';
 import { getAiProvider, resolveAiProvider } from '../services/ai/index.js';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { isBullMQActive, enqueueAiJob, AiStreamBridge } from '../services/queue/index.js';
 import { CrmKnowledgeLoader } from '../ai/knowledge/crmKnowledgeLoader.js';
 import { crmRagService } from '../ai/rag/crmRagService.js';
@@ -134,7 +134,7 @@ export class MessageController {
     }
 
     const isGuest = Boolean(req.user?.isGuest);
-    const pool = getPool();
+    const prisma = getPrisma();
     const defaultModel = platformSettings.default_model || config.ai.ollamaDefaultModel || 'gemma3:4b';
     const effectiveModel = model || defaultModel;
     let scope = null;
@@ -147,13 +147,12 @@ export class MessageController {
 
       if (!isGuest) {
         // 1. Authenticated User: Verify or auto-create conversation in MySQL
-        let [convRows] = await pool.query(
-          'SELECT * FROM conversations WHERE id = ? AND user_id = ?',
-          [conversationId, req.user.id]
-        );
+        const conv = await prisma.conversations.findFirst({
+          where: { id: conversationId, user_id: req.user.id }
+        });
 
         let isFirstMessage = false;
-        if (convRows.length === 0) {
+        if (!conv) {
           const titleSnippet = content.trim().slice(0, 36) + (content.trim().length > 36 ? '...' : '');
           await ConversationService.createConversation({
             id: conversationId,
@@ -163,14 +162,16 @@ export class MessageController {
           });
           isFirstMessage = true;
         } else {
-          const [existingMsgCount] = await pool.query(
-            'SELECT COUNT(*) as count FROM messages WHERE conversation_id = ?',
-            [conversationId]
-          );
-          isFirstMessage = existingMsgCount[0].count === 0;
+          const existingMsgCount = await prisma.messages.count({
+            where: { conversation_id: conversationId }
+          });
+          isFirstMessage = existingMsgCount === 0;
           if (isFirstMessage) {
             const titleSnippet = content.trim().slice(0, 36) + (content.trim().length > 36 ? '...' : '');
-            await pool.query('UPDATE conversations SET title = ? WHERE id = ?', [titleSnippet, conversationId]);
+            await prisma.conversations.update({
+              where: { id: conversationId },
+              data: { title: titleSnippet }
+            });
           }
         }
 
@@ -184,12 +185,9 @@ export class MessageController {
         // 3. Link attachments if any
         if (attachmentIds && attachmentIds.length > 0) {
           await AttachmentService.linkAttachmentsToMessage(attachmentIds, userMessage.id);
-          const placeholders = attachmentIds.map(() => '?').join(',');
-          const [attRows] = await pool.query(
-            `SELECT * FROM attachments WHERE id IN (${placeholders})`,
-            attachmentIds
-          );
-          attachmentsData = attRows;
+          attachmentsData = await prisma.attachments.findMany({
+            where: { id: { in: attachmentIds } }
+          });
         }
 
         // 4. Build bounded context window (recent 6 messages)
@@ -226,11 +224,10 @@ export class MessageController {
 
         // Advanced Contextual Memory Retrieval
         try {
-          const [msgCountRows] = await pool.query(
-            'SELECT COUNT(*) as count FROM messages WHERE conversation_id = ?',
-            [conversationId]
-          );
-          if (msgCountRows[0].count >= 8) {
+          const msgCount = await prisma.messages.count({
+            where: { conversation_id: conversationId }
+          });
+          if (msgCount >= 8) {
             const allMessages = await MessageService.listMessages(conversationId, { limit: 20 });
             await AdvancedMemoryService.summarizeAndPersistConversation({
               userId: req.user.id,
@@ -361,7 +358,10 @@ export class MessageController {
           const wasCancelled = scope.wasClientAborted() && !scope.didTimeout();
 
           if (!isGuest && scope.signal.aborted) {
-            await pool.query('UPDATE messages SET status = ? WHERE id = ?', ['cancelled', userMessage.id]);
+            await prisma.messages.update({
+              where: { id: userMessage.id },
+              data: { status: 'cancelled' }
+            });
           }
 
           let failedMessage = null;
@@ -473,13 +473,13 @@ export class MessageController {
         return res.json({ success: true, messages: [] });
       }
 
-      const pool = getPool();
-      const [convRows] = await pool.query(
-        'SELECT id FROM conversations WHERE id = ? AND user_id = ?',
-        [conversationId, req.user.id]
-      );
+      const prisma = getPrisma();
+      const conv = await prisma.conversations.findFirst({
+        where: { id: conversationId, user_id: req.user.id },
+        select: { id: true }
+      });
 
-      if (convRows.length === 0) {
+      if (!conv) {
         return res.status(404).json({ success: false, error: 'Conversation not found or unauthorized' });
       }
 
@@ -535,25 +535,25 @@ export class MessageController {
     const isGuest = Boolean(req.user?.isGuest);
 
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       let contextMessages = [];
 
       if (!isGuest) {
-        const [convRows] = await pool.query(
-          'SELECT id FROM conversations WHERE id = ? AND user_id = ?',
-          [conversationId, req.user.id]
-        );
+        const conv = await prisma.conversations.findFirst({
+          where: { id: conversationId, user_id: req.user.id },
+          select: { id: true }
+        });
 
-        if (convRows.length === 0) {
+        if (!conv) {
           return res.status(404).json({ success: false, error: 'Conversation not found or unauthorized' });
         }
 
-        const [userMsgRows] = await pool.query(
-          "SELECT * FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY created_at DESC LIMIT 1",
-          [conversationId]
-        );
+        const lastUserMsg = await prisma.messages.findFirst({
+          where: { conversation_id: conversationId, role: 'user' },
+          orderBy: { created_at: 'desc' }
+        });
 
-        if (userMsgRows.length === 0) {
+        if (!lastUserMsg) {
           return res.status(400).json({ success: false, error: 'No previous user message to regenerate' });
         }
 

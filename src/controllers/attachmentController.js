@@ -2,7 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import { AttachmentService } from '../services/attachmentService.js';
 import { ConversationService } from '../services/conversationService.js';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { config } from '../config/index.js';
 import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 
@@ -48,18 +48,18 @@ export class AttachmentController {
       }
 
       try {
-        const pool = getPool();
-        const [convRows] = await pool.query(
-          'SELECT user_id FROM conversations WHERE id = ?',
-          [conversationId]
-        );
+        const prisma = getPrisma();
+        const conv = await prisma.conversations.findUnique({
+          where: { id: conversationId },
+          select: { user_id: true }
+        });
 
-        if (convRows.length > 0 && convRows[0].user_id !== req.user.id) {
+        if (conv && conv.user_id !== req.user.id) {
           await releaseReservedQuota();
           return res.status(403).json({ success: false, error: 'Unauthorized: Conversation belongs to another user' });
         }
 
-        if (convRows.length === 0) {
+        if (!conv) {
           await ConversationService.createConversation({
             id: conversationId,
             userId: req.user.id,

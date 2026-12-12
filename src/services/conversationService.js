@@ -1,57 +1,69 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 
 export class ConversationService {
   /**
    * List all conversations for a user, ordered by updated_at descending.
    */
   static async listConversations(userId = 'user_default') {
-    const pool = getPool();
-    const query = `
-      SELECT 
-        c.id,
-        c.title,
-        c.model,
-        c.created_at,
-        c.updated_at,
-        (SELECT content FROM messages WHERE conversation_id = c.id ORDER BY created_at DESC LIMIT 1) AS last_message,
-        (SELECT COUNT(*) FROM messages WHERE conversation_id = c.id) AS message_count
-      FROM conversations c
-      WHERE c.user_id = ?
-      ORDER BY c.updated_at DESC
-    `;
-    const [rows] = await pool.query(query, [userId]);
-    return rows;
+    const prisma = getPrisma();
+    const convs = await prisma.conversations.findMany({
+      where: { user_id: userId },
+      select: {
+        id: true,
+        title: true,
+        model: true,
+        created_at: true,
+        updated_at: true,
+        messages: {
+          select: { content: true },
+          orderBy: { created_at: 'desc' },
+          take: 1
+        },
+        _count: {
+          select: { messages: true }
+        }
+      },
+      orderBy: { updated_at: 'desc' }
+    });
+    return convs.map((c) => ({
+      id: c.id,
+      title: c.title,
+      model: c.model,
+      created_at: c.created_at,
+      updated_at: c.updated_at,
+      last_message: c.messages[0]?.content ?? null,
+      message_count: c._count.messages
+    }));
   }
 
   /**
    * Get single conversation with all its messages and attachments.
    */
   static async getConversationById(id, userId = 'user_default') {
-    const pool = getPool();
-    const [convRows] = await pool.query(
-      'SELECT id, user_id, title, model, created_at, updated_at FROM conversations WHERE id = ? AND user_id = ?',
-      [id, userId]
-    );
+    const prisma = getPrisma();
+    const conv = await prisma.conversations.findFirst({
+      where: { id, user_id: userId },
+      select: { id: true, user_id: true, title: true, model: true, created_at: true, updated_at: true }
+    });
 
-    if (convRows.length === 0) {
+    if (!conv) {
       return null;
     }
 
-    const conv = convRows[0];
-
     // Fetch messages
-    const [msgRows] = await pool.query(
-      'SELECT id, role, content, status, model, tokens_used, created_at FROM messages WHERE conversation_id = ? ORDER BY created_at ASC',
-      [id]
-    );
+    const msgRows = await prisma.messages.findMany({
+      where: { conversation_id: id },
+      select: { id: true, role: true, content: true, status: true, model: true, tokens_used: true, created_at: true },
+      orderBy: { created_at: 'asc' }
+    });
 
     // Fetch attachments for this conversation
-    const [attRows] = await pool.query(
-      'SELECT id, message_id, filename, original_name, mime_type, file_size, created_at FROM attachments WHERE conversation_id = ?',
-      [id]
-    );
+    const attRows = await prisma.attachments.findMany({
+      where: { conversation_id: id },
+      select: { id: true, message_id: true, filename: true, original_name: true, mime_type: true, file_size: true, created_at: true }
+    });
 
     // Map attachments to messages
     const attachmentsByMessageId = {};
@@ -82,13 +94,12 @@ export class ConversationService {
    * Create a new conversation.
    */
   static async createConversation({ id, userId = 'user_default', title = 'New Conversation', model = 'kiaan-ultra' }) {
-    const pool = getPool();
+    const prisma = getPrisma();
     const convId = id || crypto.randomUUID();
 
-    await pool.query(
-      'INSERT INTO conversations (id, user_id, title, model) VALUES (?, ?, ?, ?)',
-      [convId, userId, title, model]
-    );
+    await prisma.conversations.create({
+      data: { id: convId, user_id: userId, title, model }
+    });
 
     return {
       id: convId,
@@ -106,13 +117,13 @@ export class ConversationService {
     if (!newTitle || !newTitle.trim()) {
       throw new Error('Title cannot be empty');
     }
-    const pool = getPool();
-    const [result] = await pool.query(
-      'UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?',
-      [newTitle.trim(), id, userId]
-    );
+    const prisma = getPrisma();
+    const result = await prisma.conversations.updateMany({
+      where: { id, user_id: userId },
+      data: { title: newTitle.trim(), updated_at: new Date() }
+    });
 
-    if (result.affectedRows === 0) {
+    if (result.count === 0) {
       throw new Error('Conversation not found or unauthorized');
     }
 
@@ -123,24 +134,23 @@ export class ConversationService {
    * Delete a conversation, cascading DB records and cleaning up disk files.
    */
   static async deleteConversation(id, userId = 'user_default') {
-    const pool = getPool();
+    const prisma = getPrisma();
 
     // Verify ownership and get attachments to clean up from filesystem
-    const [attRows] = await pool.query(
-      `SELECT a.storage_path 
-       FROM attachments a 
-       JOIN conversations c ON a.conversation_id = c.id 
-       WHERE c.id = ? AND c.user_id = ?`,
-      [id, userId]
-    );
+    const attRows = await prisma.attachments.findMany({
+      where: {
+        conversation_id: id,
+        conversations: { user_id: userId }
+      },
+      select: { storage_path: true }
+    });
 
     // Delete conversation from DB (cascades to messages, attachments, feedback)
-    const [result] = await pool.query(
-      'DELETE FROM conversations WHERE id = ? AND user_id = ?',
-      [id, userId]
-    );
+    const result = await prisma.conversations.deleteMany({
+      where: { id, user_id: userId }
+    });
 
-    if (result.affectedRows === 0) {
+    if (result.count === 0) {
       throw new Error('Conversation not found or unauthorized');
     }
 
@@ -160,28 +170,34 @@ export class ConversationService {
    * Clear all messages in a conversation.
    */
   static async clearMessages(id, userId = 'user_default') {
-    const pool = getPool();
+    const prisma = getPrisma();
 
     // Verify ownership
-    const [convRows] = await pool.query(
-      'SELECT id FROM conversations WHERE id = ? AND user_id = ?',
-      [id, userId]
-    );
+    const conv = await prisma.conversations.findFirst({
+      where: { id, user_id: userId },
+      select: { id: true }
+    });
 
-    if (convRows.length === 0) {
+    if (!conv) {
       throw new Error('Conversation not found or unauthorized');
     }
 
     // Clean up attachments
-    const [attRows] = await pool.query('SELECT storage_path FROM attachments WHERE conversation_id = ?', [id]);
+    const attRows = await prisma.attachments.findMany({
+      where: { conversation_id: id },
+      select: { storage_path: true }
+    });
     for (const att of attRows) {
       try {
         await fs.unlink(att.storage_path);
       } catch {}
     }
 
-    await pool.query('DELETE FROM messages WHERE conversation_id = ?', [id]);
-    await pool.query('UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?', [id]);
+    await prisma.messages.deleteMany({ where: { conversation_id: id } });
+    await prisma.conversations.update({
+      where: { id },
+      data: { updated_at: new Date() }
+    });
 
     return { success: true, conversationId: id };
   }

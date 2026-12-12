@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrismaPool as getPool } from '../db/prisma.js';
 import crypto from 'crypto';
 import fs from 'fs/promises';
 

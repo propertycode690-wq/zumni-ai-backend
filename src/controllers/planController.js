@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import crypto from 'crypto';
 import { AuthService } from '../services/authService.js';
 
@@ -41,16 +41,22 @@ function validatePlanFeatures(rawFeatures) {
   return { valid: true, value: cleaned };
 }
 
-async function recordPlanAudit(pool, req, action, resource) {
+async function recordPlanAudit(prisma, req, action, resource) {
   try {
     const auditId = 'audit_' + crypto.randomBytes(6).toString('hex');
     const actor = req.user?.email || req.user?.name || 'SuperAdmin';
     const role = req.user?.role || 'SUPER_ADMIN';
-    await pool.query(
-      `INSERT INTO settings_audit_logs (id, actor, role, action, resource, ip_address, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'SUCCESS')`,
-      [auditId, String(actor).slice(0, 128), String(role).slice(0, 64), action, String(resource).slice(0, 255), req.ip || '127.0.0.1']
-    );
+    await prisma.settings_audit_logs.create({
+      data: {
+        id: auditId,
+        actor: String(actor).slice(0, 128),
+        role: String(role).slice(0, 64),
+        action,
+        resource: String(resource).slice(0, 255),
+        ip_address: req.ip || '127.0.0.1',
+        status: 'SUCCESS'
+      }
+    });
   } catch {}
 }
 
@@ -60,8 +66,8 @@ export class PlanController {
    */
   static async listPlans(req, res) {
     try {
-      const pool = getPool();
-      const [rows] = await pool.query(`
+      const prisma = getPrisma();
+      const rows = await prisma.$queryRawUnsafe(`
         SELECT p.*, COALESCE(s.cnt, 0) AS real_active_subscribers
         FROM pricing_plans p
         LEFT JOIN (
@@ -101,7 +107,7 @@ export class PlanController {
    */
   static async createPlan(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { id, name, price, billingPeriod, description, features, badge } = req.body || {};
 
       const cleanName = typeof name === 'string' ? name.trim() : '';
@@ -152,19 +158,27 @@ export class PlanController {
         return res.status(400).json({ success: false, error: 'Plan ID must be 64 characters or fewer.' });
       }
 
-      const [existingRows] = await pool.query('SELECT id FROM pricing_plans WHERE id = ? LIMIT 1', [planId]);
-      if (existingRows && existingRows.length > 0) {
+      const existing = await prisma.pricing_plans.findUnique({ where: { id: planId }, select: { id: true } });
+      if (existing) {
         return res.status(409).json({ success: false, error: 'A pricing plan with this ID already exists.' });
       }
 
       const featStr = JSON.stringify(featuresCheck.value);
-      await pool.query(
-        `INSERT INTO pricing_plans (id, name, price, billing_period, description, features, badge, is_current, active_subscribers)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`,
-        [planId, cleanName, priceCheck.value, cleanBilling, cleanDescription, featStr, cleanBadge]
-      );
+      await prisma.pricing_plans.create({
+        data: {
+          id: planId,
+          name: cleanName,
+          price: priceCheck.value,
+          billing_period: cleanBilling,
+          description: cleanDescription,
+          features: featStr,
+          badge: cleanBadge,
+          is_current: false,
+          active_subscribers: 0
+        }
+      });
 
-      await recordPlanAudit(pool, req, 'PLAN_CREATE', `Created plan ${planId} (${cleanName}, ${priceCheck.value} ${cleanBilling})`);
+      await recordPlanAudit(prisma, req, 'PLAN_CREATE', `Created plan ${planId} (${cleanName}, ${priceCheck.value} ${cleanBilling})`);
 
       return res.status(201).json({
         success: true,
@@ -194,15 +208,14 @@ export class PlanController {
    */
   static async updatePlan(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { id } = req.params;
       const body = req.body || {};
 
-      const [existingRows] = await pool.query('SELECT * FROM pricing_plans WHERE id = ? LIMIT 1', [id]);
-      if (!existingRows || existingRows.length === 0) {
+      const existing = await prisma.pricing_plans.findUnique({ where: { id } });
+      if (!existing) {
         return res.status(404).json({ success: false, error: 'Pricing plan not found.' });
       }
-      const existing = existingRows[0];
 
       let nextName = existing.name;
       if (body.name !== undefined) {
@@ -268,31 +281,21 @@ export class PlanController {
       const nextIsCurrent = body.isCurrent !== undefined ? (body.isCurrent ? 1 : 0) : Number(existing.is_current || 0);
       const nextActiveSubscribers = body.activeSubscribers !== undefined ? Number(body.activeSubscribers || 0) : Number(existing.active_subscribers || 0);
 
-      await pool.query(
-        `UPDATE pricing_plans
-         SET name = ?,
-             price = ?,
-             billing_period = ?,
-             description = ?,
-             features = ?,
-             badge = ?,
-             is_current = ?,
-             active_subscribers = ?
-         WHERE id = ?`,
-        [
-          nextName,
-          nextPrice,
-          nextBilling,
-          nextDescription,
-          JSON.stringify(nextFeatures),
-          nextBadge,
-          nextIsCurrent,
-          nextActiveSubscribers,
-          id
-        ]
-      );
+      await prisma.pricing_plans.update({
+        where: { id },
+        data: {
+          name: nextName,
+          price: nextPrice,
+          billing_period: nextBilling,
+          description: nextDescription,
+          features: JSON.stringify(nextFeatures),
+          badge: nextBadge,
+          is_current: Boolean(nextIsCurrent),
+          active_subscribers: nextActiveSubscribers
+        }
+      });
 
-      await recordPlanAudit(pool, req, 'PLAN_UPDATE', `Updated plan ${id} (${nextName}, ${nextPrice} ${nextBilling})`);
+      await recordPlanAudit(prisma, req, 'PLAN_UPDATE', `Updated plan ${id} (${nextName}, ${nextPrice} ${nextBilling})`);
 
       return res.status(200).json({
         success: true,
@@ -319,28 +322,27 @@ export class PlanController {
    */
   static async deletePlan(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { id } = req.params;
 
-      const [existingRows] = await pool.query('SELECT id, name FROM pricing_plans WHERE id = ? LIMIT 1', [id]);
-      if (!existingRows || existingRows.length === 0) {
+      const existing = await prisma.pricing_plans.findUnique({
+        where: { id },
+        select: { id: true, name: true }
+      });
+      if (!existing) {
         return res.status(404).json({ success: false, error: 'Pricing plan not found.' });
       }
-      const existing = existingRows[0];
 
-      const [subRefRows] = await pool.query(
-        'SELECT COUNT(*) AS refCount FROM user_subscriptions WHERE plan_id = ?',
-        [id]
-      );
-      if (Number(subRefRows?.[0]?.refCount || 0) > 0) {
+      const refCount = await prisma.user_subscriptions.count({ where: { plan_id: id } });
+      if (refCount > 0) {
         return res.status(409).json({
           success: false,
           error: 'Cannot delete plan referenced by active or historical subscriptions.'
         });
       }
 
-      await pool.query('DELETE FROM pricing_plans WHERE id = ?', [id]);
-      await recordPlanAudit(pool, req, 'PLAN_DELETE', `Deleted plan ${id} (${existing.name})`);
+      await prisma.pricing_plans.delete({ where: { id } });
+      await recordPlanAudit(prisma, req, 'PLAN_DELETE', `Deleted plan ${id} (${existing.name})`);
 
       return res.status(200).json({ success: true, id });
     } catch (err) {
@@ -354,19 +356,22 @@ export class PlanController {
    */
   static async getMySubscription(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userId = req.user?.id || 'usr_creator';
 
-      const [userRows] = await pool.query('SELECT plan_badge FROM users WHERE id = ?', [userId]);
-      const planBadge = userRows[0]?.plan_badge || 'Active Member';
+      const userRow = await prisma.users.findUnique({
+        where: { id: userId },
+        select: { plan_badge: true }
+      });
+      const planBadge = userRow?.plan_badge || 'Active Member';
 
-      const [subRows] = await pool.query(
+      const subRows = await prisma.$queryRawUnsafe(
         `SELECT us.*, p.name as plan_name, p.price, p.billing_period, p.features
          FROM user_subscriptions us
          JOIN pricing_plans p ON us.plan_id = p.id
          WHERE us.user_id = ? AND us.status = 'ACTIVE'
          ORDER BY us.started_at DESC LIMIT 1`,
-        [userId]
+        userId
       );
 
       let sub = subRows[0] || null;
@@ -397,16 +402,17 @@ export class PlanController {
   static async assignPlan(req, res) {
     let conn;
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { id } = req.params;
       const { planId, planName } = req.body || {};
 
-      const [existingRows] = await pool.query('SELECT id, role, plan_badge FROM users WHERE id = ?', [id]);
-      if (!existingRows || existingRows.length === 0) {
+      const existingUser = await prisma.users.findUnique({
+        where: { id },
+        select: { id: true, role: true, plan_badge: true }
+      });
+      if (!existingUser) {
         return res.status(404).json({ success: false, error: 'User not found.' });
       }
-
-      const existingUser = existingRows[0];
       const targetRole = AuthService.normalizeRole(existingUser.role);
       const actorRole = AuthService.normalizeRole(req.user?.role);
 
@@ -439,18 +445,18 @@ export class PlanController {
         });
       }
 
-      const [planRows] = await pool.query(
-        'SELECT id, name FROM pricing_plans WHERE id = ? LIMIT 1',
-        [requestedPlanId]
-      );
-      if (!planRows || planRows.length === 0) {
+      const planRow = await prisma.pricing_plans.findUnique({
+        where: { id: requestedPlanId },
+        select: { id: true, name: true }
+      });
+      if (!planRow) {
         return res.status(400).json({
           success: false,
           error: 'Selected pricing plan does not exist.'
         });
       }
 
-      const canonicalPlanName = String(planRows[0].name || '').trim();
+      const canonicalPlanName = String(planRow.name || '').trim();
       if (!canonicalPlanName || AuthService.isSuspendedBadge(canonicalPlanName)) {
         return res.status(400).json({
           success: false,

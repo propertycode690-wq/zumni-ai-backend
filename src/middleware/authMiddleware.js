@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { AuthService } from '../services/authService.js';
 import { config } from '../config/index.js';
 import { PlatformSettingsService } from '../services/platformSettingsService.js';
@@ -95,15 +95,18 @@ export async function authMiddleware(req, res, next) {
     if (decoded && decoded.id) {
       let userRow = null;
       try {
-        const pool = getPool();
-        const [rows] = await pool.query('SELECT id, role, plan_badge FROM users WHERE id = ?', [decoded.id]);
-        if (!rows || rows.length === 0) {
+        const prisma = getPrisma();
+        const userFound = await prisma.users.findUnique({
+          where: { id: decoded.id },
+          select: { id: true, role: true, plan_badge: true }
+        });
+        if (!userFound) {
           return res.status(401).json({
             success: false,
             error: 'User account no longer exists. Please sign in again.'
           });
         }
-        userRow = rows[0];
+        userRow = userFound;
       } catch (err) {
         console.error('[AuthMiddleware] Database verification failed:', err.message);
         return res.status(503).json({
@@ -176,12 +179,19 @@ export async function authMiddleware(req, res, next) {
   };
 
   try {
-    const pool = getPool();
-    await pool.query(
-      `INSERT IGNORE INTO users (id, name, email, avatar_initials, plan_badge, role)
-       VALUES (?, 'Guest', ?, 'GU', 'Guest', 'USER')`,
-      [guestUserId, req.user.email]
-    );
+    const prisma = getPrisma();
+    await prisma.users.upsert({
+      where: { id: guestUserId },
+      update: {},
+      create: {
+        id: guestUserId,
+        name: 'Guest',
+        email: req.user.email,
+        avatar_initials: 'GU',
+        plan_badge: 'Guest',
+        role: 'USER'
+      }
+    });
   } catch {
     // Non-blocking
   }

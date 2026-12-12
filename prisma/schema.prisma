@@ -1,0 +1,1566 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+model migrations {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique(map: "name") @db.VarChar(255)
+  executed_at DateTime @default(now()) @db.Timestamp(0)
+
+  @@map("_migrations")
+}
+
+model ad_campaigns {
+  id            String         @id @db.VarChar(64)
+  user_id       String         @db.VarChar(64)
+  name          String         @db.VarChar(255)
+  objective     String?        @default("Lead Generation") @db.VarChar(64)
+  status        String?        @default("ACTIVE") @db.VarChar(32)
+  budget_amount Decimal?       @default(1200.00) @db.Decimal(10, 2)
+  budget_type   String?        @default("DAILY") @db.VarChar(32)
+  start_date    String?        @default("2026-10-01") @db.VarChar(64)
+  end_date      String?        @db.VarChar(64)
+  impressions   Int?           @default(0)
+  clicks        Int?           @default(0)
+  spend         Decimal?       @default(0.00) @db.Decimal(10, 2)
+  created_at    DateTime       @default(now()) @db.Timestamp(0)
+  users         users          @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_ad_campaigns_user")
+  ad_creatives  ad_creatives[]
+
+  @@index([status], map: "idx_ad_status")
+  @@index([user_id], map: "idx_ad_user")
+}
+
+model ad_creatives {
+  id              String       @id @db.VarChar(64)
+  campaign_id     String       @db.VarChar(64)
+  headline        String       @db.VarChar(255)
+  body_text       String       @db.Text
+  format          String?      @default("Responsive Search Ad") @db.VarChar(64)
+  media_url       String?      @db.VarChar(500)
+  destination_url String?      @default("https://zunme.ai") @db.VarChar(500)
+  created_at      DateTime     @default(now()) @db.Timestamp(0)
+  ad_campaigns    ad_campaigns @relation(fields: [campaign_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_ad_creatives_campaign")
+
+  @@index([campaign_id], map: "idx_ad_creative_camp")
+}
+
+model admin_ai_tools {
+  id          String   @id @db.VarChar(64)
+  name        String   @db.VarChar(160)
+  category    String   @db.VarChar(64)
+  format      String   @db.VarChar(64)
+  description String   @db.Text
+  status      String   @default("ACTIVE") @db.VarChar(32)
+  sort_order  Int      @default(0)
+  created_at  DateTime @default(now()) @db.Timestamp(0)
+  updated_at  DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([sort_order], map: "idx_admin_ai_tools_sort")
+  @@index([status], map: "idx_admin_ai_tools_status")
+}
+
+model attachments {
+  id              String        @id @db.VarChar(64)
+  conversation_id String        @db.VarChar(64)
+  message_id      String?       @db.VarChar(64)
+  filename        String        @db.VarChar(255)
+  original_name   String        @db.VarChar(255)
+  mime_type       String        @db.VarChar(120)
+  file_size       BigInt
+  storage_path    String        @db.VarChar(500)
+  created_at      DateTime      @default(now()) @db.Timestamp(0)
+  conversations   conversations @relation(fields: [conversation_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_attachments_conversation")
+  messages        messages?     @relation(fields: [message_id], references: [id], onUpdate: NoAction, map: "fk_attachments_message")
+
+  @@index([conversation_id], map: "idx_attachments_conversation")
+  @@index([message_id], map: "idx_attachments_message")
+}
+
+model b4b_bookings {
+  id              String    @id @db.VarChar(64)
+  user_id         String    @db.VarChar(64)
+  organization_id String?   @db.VarChar(64)
+  brand_name      String    @default("B4B America") @db.VarChar(160)
+  topic           String    @db.VarChar(255)
+  preferred_date  String    @db.VarChar(32)
+  preferred_time  String    @db.VarChar(32)
+  format          String    @default("VIDEO") @db.VarChar(16)
+  team_size       String    @default("1-5 members") @db.VarChar(64)
+  contact_name    String    @db.VarChar(160)
+  contact_email   String    @db.VarChar(255)
+  contact_phone   String?   @db.VarChar(64)
+  notes           String?   @db.Text
+  status          String    @default("CONFIRMED") @db.VarChar(32)
+  idempotency_key String?   @db.VarChar(128)
+  created_at      DateTime? @default(now()) @db.Timestamp(0)
+  updated_at      DateTime? @default(now()) @db.Timestamp(0)
+
+  @@unique([user_id, idempotency_key], map: "uq_b4b_bookings_idempotency")
+  @@index([organization_id], map: "idx_b4b_bookings_org")
+  @@index([status], map: "idx_b4b_bookings_status")
+  @@index([user_id], map: "idx_b4b_bookings_user")
+}
+
+model brand_assets {
+  id         String   @id @db.VarChar(64)
+  user_id    String   @db.VarChar(64)
+  brand_id   String?  @db.VarChar(64)
+  title      String   @db.VarChar(255)
+  category   String   @db.VarChar(64)
+  asset_url  String?  @db.Text
+  mime_type  String?  @db.VarChar(120)
+  file_size  Int?     @default(0)
+  spec_json  String?  @db.LongText
+  created_at DateTime @default(now()) @db.Timestamp(0)
+  updated_at DateTime @default(now()) @db.Timestamp(0)
+  brands     brands?  @relation(fields: [brand_id], references: [id], onUpdate: NoAction, map: "fk_brand_assets_brand")
+
+  @@index([brand_id], map: "idx_brand_assets_brand")
+  @@index([category], map: "idx_brand_assets_cat")
+  @@index([user_id], map: "idx_brand_assets_user")
+}
+
+model brands {
+  id              String         @id @db.VarChar(64)
+  user_id         String         @db.VarChar(64)
+  brand_name      String         @db.VarChar(160)
+  tagline         String?        @default("") @db.VarChar(255)
+  industry        String?        @default("") @db.VarChar(120)
+  target_audience String?        @db.Text
+  voice_tone      String?        @default("") @db.VarChar(120)
+  primary_color   String?        @default("#6E56CF") @db.VarChar(32)
+  secondary_color String?        @default("#111625") @db.VarChar(32)
+  accent_color    String?        @default("#38BDF8") @db.VarChar(32)
+  heading_font    String?        @default("Inter") @db.VarChar(120)
+  body_font       String?        @default("Inter") @db.VarChar(120)
+  logo_url        String?        @db.Text
+  guidelines_text String?        @db.LongText
+  metadata        String?        @db.LongText
+  status          String?        @default("ACTIVE") @db.VarChar(32)
+  created_at      DateTime       @default(now()) @db.Timestamp(0)
+  updated_at      DateTime       @default(now()) @db.Timestamp(0)
+  brand_assets    brand_assets[]
+  designs         designs[]
+
+  @@index([status], map: "idx_brands_status")
+  @@index([user_id], map: "idx_brands_user")
+}
+
+model conversations {
+  id          String        @id @db.VarChar(64)
+  user_id     String        @db.VarChar(64)
+  title       String        @db.VarChar(255)
+  model       String?       @default("kiaan-ultra") @db.VarChar(64)
+  created_at  DateTime      @default(now()) @db.Timestamp(0)
+  updated_at  DateTime      @default(now()) @db.Timestamp(0)
+  attachments attachments[]
+  users       users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_conversations_user")
+  messages    messages[]
+
+  @@index([user_id, updated_at], map: "idx_conversations_user_updated")
+}
+
+model creator_payouts {
+  id            String    @id @db.VarChar(64)
+  creator_id    String    @db.VarChar(64)
+  amount        Decimal   @db.Decimal(10, 2)
+  status        String?   @default("PENDING") @db.VarChar(32)
+  payout_method String?   @default("Direct Bank / ACH") @db.VarChar(64)
+  requested_at  DateTime  @default(now()) @db.Timestamp(0)
+  processed_at  DateTime? @db.Timestamp(0)
+  users         users     @relation(fields: [creator_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_creator_payouts_user")
+
+  @@index([creator_id], map: "idx_payout_creator")
+  @@index([status], map: "idx_payout_status")
+}
+
+model creator_profiles {
+  id              String   @id @db.VarChar(64)
+  user_id         String   @unique(map: "user_id") @db.VarChar(64)
+  display_name    String   @db.VarChar(128)
+  bio             String?  @db.Text
+  tier_level      String?  @default("Tier 1") @db.VarChar(32)
+  is_verified     Boolean? @default(false)
+  total_earnings  Decimal? @default(0.00) @db.Decimal(10, 2)
+  pending_balance Decimal? @default(0.00) @db.Decimal(10, 2)
+  followers_count Int?     @default(0)
+  created_at      DateTime @default(now()) @db.Timestamp(0)
+  users           users    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_creator_profiles_user")
+
+  @@index([user_id], map: "idx_creator_user")
+}
+
+model creator_submissions {
+  id           String   @id @db.VarChar(64)
+  creator_id   String   @db.VarChar(64)
+  title        String   @db.VarChar(255)
+  type         String?  @default("Template") @db.VarChar(64)
+  category     String   @db.VarChar(64)
+  status       String?  @default("IN_REVIEW") @db.VarChar(32)
+  downloads    Int?     @default(0)
+  feedback     String?  @db.Text
+  submitted_at DateTime @default(now()) @db.Timestamp(0)
+  users        users    @relation(fields: [creator_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_creator_subs_user")
+
+  @@index([creator_id], map: "idx_sub_creator")
+  @@index([status], map: "idx_sub_status")
+}
+
+model crm_activities {
+  id            String                       @id @db.VarChar(64)
+  tenant_id     String                       @default("global") @db.VarChar(64)
+  user_id       String                       @db.VarChar(64)
+  contact_id    String?                      @db.VarChar(64)
+  deal_id       String?                      @db.VarChar(64)
+  activity_type crm_activities_activity_type @default(NOTE)
+  title         String
+  description   String?                      @db.Text
+  created_at    DateTime                     @default(now()) @db.Timestamp(0)
+  crm_contacts  crm_contacts?                @relation(fields: [contact_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_activities_contact")
+  crm_deals     crm_deals?                   @relation(fields: [deal_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_activities_deal")
+  users         users                        @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_activities_user")
+
+  @@index([contact_id], map: "idx_crm_activities_contact")
+  @@index([deal_id], map: "idx_crm_activities_deal")
+  @@index([tenant_id], map: "idx_crm_activities_tenant")
+  @@index([user_id], map: "idx_crm_activities_user")
+}
+
+model crm_contacts {
+  id              String            @id @db.VarChar(64)
+  tenant_id       String            @default("global") @db.VarChar(64)
+  user_id         String            @db.VarChar(64)
+  first_name      String            @db.VarChar(100)
+  last_name       String            @default("") @db.VarChar(100)
+  email           String
+  phone           String?           @db.VarChar(50)
+  company         String?
+  job_title       String?           @db.VarChar(100)
+  type            crm_contacts_type @default(LEAD)
+  status          String            @default("NEW") @db.VarChar(50)
+  score           Int               @default(50)
+  source          String?           @default("MANUAL") @db.VarChar(100)
+  estimated_value Decimal           @default(0.00) @db.Decimal(12, 2)
+  partner_tier    String?           @db.VarChar(50)
+  notes           String?           @db.Text
+  created_at      DateTime          @default(now()) @db.Timestamp(0)
+  updated_at      DateTime          @default(now()) @db.Timestamp(0)
+  crm_activities  crm_activities[]
+  users           users             @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_contacts_user")
+  crm_deals       crm_deals[]
+
+  @@index([email], map: "idx_crm_contacts_email")
+  @@index([status], map: "idx_crm_contacts_status")
+  @@index([tenant_id], map: "idx_crm_contacts_tenant")
+  @@index([type], map: "idx_crm_contacts_type")
+  @@index([user_id], map: "idx_crm_contacts_user")
+}
+
+model crm_deals {
+  id                  String           @id @db.VarChar(64)
+  tenant_id           String           @default("global") @db.VarChar(64)
+  user_id             String           @db.VarChar(64)
+  contact_id          String?          @db.VarChar(64)
+  title               String
+  value               Decimal          @default(0.00) @db.Decimal(12, 2)
+  currency            String           @default("USD") @db.VarChar(10)
+  stage               crm_deals_stage  @default(NEW_LEAD)
+  probability         Int              @default(20)
+  expected_close_date DateTime?        @db.Date
+  notes               String?          @db.Text
+  created_at          DateTime         @default(now()) @db.Timestamp(0)
+  updated_at          DateTime         @default(now()) @db.Timestamp(0)
+  crm_activities      crm_activities[]
+  crm_contacts        crm_contacts?    @relation(fields: [contact_id], references: [id], onUpdate: NoAction, map: "fk_crm_deals_contact")
+  users               users            @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_deals_user")
+  crm_projects        crm_projects[]
+
+  @@index([contact_id], map: "idx_crm_deals_contact")
+  @@index([stage], map: "idx_crm_deals_stage")
+  @@index([tenant_id], map: "idx_crm_deals_tenant")
+  @@index([user_id], map: "idx_crm_deals_user")
+}
+
+model crm_projects {
+  id          String     @id @db.VarChar(64)
+  tenant_id   String     @default("global") @db.VarChar(64)
+  user_id     String     @db.VarChar(64)
+  deal_id     String?    @db.VarChar(64)
+  name        String
+  category    String     @default("General") @db.VarChar(100)
+  status      String     @default("IN_PROGRESS") @db.VarChar(50)
+  progress    Int        @default(0)
+  due_date    DateTime?  @db.Date
+  description String?    @db.Text
+  created_at  DateTime   @default(now()) @db.Timestamp(0)
+  updated_at  DateTime   @default(now()) @db.Timestamp(0)
+  crm_deals   crm_deals? @relation(fields: [deal_id], references: [id], onUpdate: NoAction, map: "fk_crm_projects_deal")
+  users       users      @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_projects_user")
+
+  @@index([deal_id], map: "idx_crm_projects_deal")
+  @@index([tenant_id], map: "idx_crm_projects_tenant")
+  @@index([user_id], map: "idx_crm_projects_user")
+}
+
+model crm_sync_connections {
+  id                    String              @id @db.VarChar(64)
+  user_id               String              @db.VarChar(64)
+  organization_id       String?             @db.VarChar(64)
+  provider              String              @db.VarChar(64)
+  name                  String              @db.VarChar(160)
+  status                String              @default("ACTIVE") @db.VarChar(32)
+  encrypted_credentials String              @db.Text
+  config_json           Json?
+  last_sync_at          DateTime?           @db.Timestamp(0)
+  created_at            DateTime?           @default(now()) @db.Timestamp(0)
+  updated_at            DateTime?           @default(now()) @db.Timestamp(0)
+  crm_sync_logs         crm_sync_logs[]
+  crm_sync_mappings     crm_sync_mappings[]
+
+  @@unique([user_id, provider, name], map: "uq_crm_sync_conn_user_provider_name")
+  @@index([organization_id], map: "idx_crm_sync_conn_org")
+  @@index([status], map: "idx_crm_sync_conn_status")
+  @@index([user_id], map: "idx_crm_sync_conn_user")
+}
+
+model crm_sync_logs {
+  id                   String               @id @db.VarChar(64)
+  connection_id        String               @db.VarChar(64)
+  user_id              String               @db.VarChar(64)
+  organization_id      String?              @db.VarChar(64)
+  entity_type          String               @db.VarChar(32)
+  internal_record_id   String               @db.VarChar(64)
+  external_record_id   String?              @db.VarChar(128)
+  direction            String               @default("OUTBOUND") @db.VarChar(16)
+  status               String               @db.VarChar(32)
+  error_message        String?              @db.Text
+  idempotency_key      String?              @db.VarChar(128)
+  created_at           DateTime?            @default(now()) @db.Timestamp(0)
+  crm_sync_connections crm_sync_connections @relation(fields: [connection_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_sync_log_conn")
+
+  @@unique([connection_id, idempotency_key], map: "uq_crm_sync_log_idem")
+  @@index([connection_id], map: "idx_crm_sync_log_conn")
+  @@index([organization_id], map: "idx_crm_sync_log_org")
+  @@index([status], map: "idx_crm_sync_log_status")
+  @@index([user_id], map: "idx_crm_sync_log_user")
+}
+
+model crm_sync_mappings {
+  id                   String               @id @db.VarChar(64)
+  connection_id        String               @db.VarChar(64)
+  entity_type          String               @db.VarChar(32)
+  internal_field       String               @db.VarChar(128)
+  external_field       String               @db.VarChar(128)
+  is_required          Boolean              @default(false)
+  created_at           DateTime?            @default(now()) @db.Timestamp(0)
+  updated_at           DateTime?            @default(now()) @db.Timestamp(0)
+  crm_sync_connections crm_sync_connections @relation(fields: [connection_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_sync_map_conn")
+
+  @@unique([connection_id, entity_type, internal_field], map: "uq_crm_sync_map_conn_entity_internal")
+  @@index([connection_id], map: "idx_crm_sync_map_conn")
+}
+
+model crm_tasks {
+  id           String             @id @db.VarChar(64)
+  tenant_id    String             @default("global") @db.VarChar(64)
+  user_id      String             @db.VarChar(64)
+  related_type String?            @db.VarChar(50)
+  related_id   String?            @db.VarChar(64)
+  title        String
+  priority     crm_tasks_priority @default(MEDIUM)
+  status       crm_tasks_status   @default(PENDING)
+  due_date     DateTime?          @db.DateTime(0)
+  created_at   DateTime           @default(now()) @db.Timestamp(0)
+  updated_at   DateTime           @default(now()) @db.Timestamp(0)
+  users        users              @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_crm_tasks_user")
+
+  @@index([due_date], map: "idx_crm_tasks_due")
+  @@index([status], map: "idx_crm_tasks_status")
+  @@index([tenant_id], map: "idx_crm_tasks_tenant")
+  @@index([user_id], map: "idx_crm_tasks_user")
+}
+
+model design_assets {
+  id         String   @id @db.VarChar(64)
+  user_id    String   @db.VarChar(64)
+  design_id  String?  @db.VarChar(64)
+  title      String   @db.VarChar(255)
+  asset_url  String   @db.Text
+  mime_type  String?  @db.VarChar(120)
+  file_size  Int?     @default(0)
+  created_at DateTime @default(now()) @db.Timestamp(0)
+  designs    designs? @relation(fields: [design_id], references: [id], onUpdate: NoAction, map: "fk_design_assets_design")
+
+  @@index([design_id], map: "idx_design_assets_design")
+  @@index([user_id], map: "idx_design_assets_user")
+}
+
+model designs {
+  id            String          @id @db.VarChar(64)
+  user_id       String          @db.VarChar(64)
+  brand_id      String?         @db.VarChar(64)
+  brand_name    String?         @db.VarChar(160)
+  template_id   String?         @db.VarChar(64)
+  template_name String?         @db.VarChar(160)
+  title         String          @db.VarChar(255)
+  category      String?         @default("social") @db.VarChar(64)
+  width         Int             @default(1080)
+  height        Int             @default(1080)
+  aspect_label  String?         @default("1:1") @db.VarChar(64)
+  thumbnail_url String?         @db.Text
+  document_json String          @db.LongText
+  tags_json     String?         @db.LongText
+  status        String?         @default("ACTIVE") @db.VarChar(32)
+  created_at    DateTime        @default(now()) @db.Timestamp(0)
+  updated_at    DateTime        @default(now()) @db.Timestamp(0)
+  design_assets design_assets[]
+  brands        brands?         @relation(fields: [brand_id], references: [id], onUpdate: NoAction, map: "fk_designs_brand")
+
+  @@index([brand_id], map: "idx_designs_brand")
+  @@index([category], map: "idx_designs_cat")
+  @@index([updated_at], map: "idx_designs_updated")
+  @@index([user_id], map: "idx_designs_user")
+}
+
+model email_accounts {
+  id            String          @id @db.VarChar(64)
+  user_id       String          @db.VarChar(64)
+  email_address String          @db.VarChar(150)
+  display_name  String          @db.VarChar(128)
+  is_primary    Boolean?        @default(true)
+  created_at    DateTime        @default(now()) @db.Timestamp(0)
+  users         users           @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_email_accounts_user")
+  email_folders email_folders[]
+
+  @@index([user_id], map: "idx_email_user")
+}
+
+model email_folders {
+  id             String           @id @db.VarChar(64)
+  account_id     String           @db.VarChar(64)
+  name           String           @db.VarChar(64)
+  slug           String           @db.VarChar(64)
+  unread_count   Int?             @default(0)
+  email_accounts email_accounts   @relation(fields: [account_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_email_folders_account")
+  email_messages email_messages[]
+
+  @@index([account_id], map: "idx_folder_account")
+}
+
+model email_messages {
+  id            String        @id @db.VarChar(64)
+  folder_id     String        @db.VarChar(64)
+  user_id       String        @db.VarChar(64)
+  from_address  String        @db.VarChar(150)
+  to_address    String        @db.VarChar(150)
+  subject       String        @db.VarChar(255)
+  snippet       String        @db.VarChar(500)
+  body          String        @db.LongText
+  is_read       Boolean?      @default(false)
+  is_starred    Boolean?      @default(false)
+  created_at    DateTime      @default(now()) @db.Timestamp(0)
+  email_folders email_folders @relation(fields: [folder_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_email_messages_folder")
+  users         users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_email_messages_user")
+
+  @@index([folder_id], map: "idx_email_msg_folder")
+  @@index([user_id], map: "idx_email_msg_user")
+}
+
+model feedback {
+  id         String          @id @db.VarChar(64)
+  message_id String          @db.VarChar(64)
+  rating     feedback_rating
+  comment    String?         @db.Text
+  created_at DateTime        @default(now()) @db.Timestamp(0)
+  messages   messages        @relation(fields: [message_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_feedback_message")
+
+  @@index([message_id], map: "idx_feedback_message")
+}
+
+model image_jobs {
+  id                      String    @id @db.VarChar(64)
+  user_id                 String    @db.VarChar(64)
+  prompt                  String    @db.Text
+  model                   String?   @db.VarChar(128)
+  status                  String    @default("PENDING") @db.VarChar(32)
+  input_storage_provider  String?   @db.VarChar(32)
+  input_storage_key       String?   @db.VarChar(512)
+  output_storage_provider String?   @db.VarChar(32)
+  output_storage_key      String?   @db.VarChar(512)
+  output_url              String?   @db.VarChar(512)
+  error_message           String?   @db.Text
+  retry_count             Int       @default(0)
+  created_at              DateTime? @default(now()) @db.Timestamp(0)
+  updated_at              DateTime? @default(now()) @db.Timestamp(0)
+  completed_at            DateTime? @db.Timestamp(0)
+
+  @@index([created_at], map: "idx_image_jobs_created")
+  @@index([status], map: "idx_image_jobs_status")
+  @@index([user_id], map: "idx_image_jobs_user")
+}
+
+model knowledge_audit_logs {
+  id          String   @id @db.VarChar(64)
+  software_id String   @db.VarChar(64)
+  action      String   @db.VarChar(64)
+  user_id     String   @db.VarChar(64)
+  details     String?  @db.LongText
+  created_at  DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([software_id, action], map: "idx_audit_software")
+  @@index([software_id], map: "idx_knowledge_audit_software")
+}
+
+model knowledge_documents {
+  id                String                                 @id @db.VarChar(64)
+  software_id       String                                 @db.VarChar(64)
+  tenant_id         String?                                @default("default_tenant") @db.VarChar(64)
+  document_name     String                                 @db.VarChar(255)
+  document_type     String?                                @default("markdown") @db.VarChar(64)
+  content           String                                 @db.LongText
+  file_size         Int?                                   @default(0)
+  version           Int?                                   @default(1)
+  upload_user       String                                 @db.VarChar(64)
+  processing_status knowledge_documents_processing_status? @default(PENDING)
+  publishing_status knowledge_documents_publishing_status? @default(DRAFT)
+  chunk_count       Int?                                   @default(0)
+  error_message     String?                                @db.Text
+  created_at        DateTime                               @default(now()) @db.Timestamp(0)
+  updated_at        DateTime                               @default(now()) @db.Timestamp(0)
+
+  @@index([software_id, publishing_status], map: "idx_docs_software")
+  @@index([tenant_id], map: "idx_docs_tenant")
+  @@index([software_id], map: "idx_knowledge_docs_software")
+}
+
+model knowledge_evaluations {
+  id                     String   @id @db.VarChar(64)
+  software_id            String   @db.VarChar(64)
+  version_id             String?  @db.VarChar(64)
+  test_question          String   @db.VarChar(500)
+  expected_answer        String?  @db.Text
+  retrieved_chunks_count Int?     @default(0)
+  top_score              Float?   @default(0) @db.Float
+  passed                 Boolean? @default(false)
+  actual_output          String?  @db.Text
+  tested_by              String   @db.VarChar(64)
+  created_at             DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([software_id], map: "idx_evals_software")
+  @@index([software_id], map: "idx_knowledge_evals_software")
+}
+
+model knowledge_versions {
+  id               String                     @id @db.VarChar(64)
+  software_id      String                     @db.VarChar(64)
+  version          Int
+  status           knowledge_versions_status? @default(DRAFT)
+  published_by     String?                    @db.VarChar(64)
+  published_at     DateTime?                  @db.Timestamp(0)
+  chunk_count      Int?                       @default(0)
+  document_count   Int?                       @default(0)
+  manifest_data    String?                    @db.LongText
+  evaluation_score Float?                     @db.Float
+  created_at       DateTime                   @default(now()) @db.Timestamp(0)
+
+  @@index([software_id], map: "idx_knowledge_versions_software")
+  @@index([software_id, version], map: "idx_versions_software")
+}
+
+model library_folders {
+  id            String          @id @db.VarChar(64)
+  user_id       String          @db.VarChar(64)
+  name          String          @db.VarChar(128)
+  color         String?         @default("#6E56CF") @db.VarChar(32)
+  created_at    DateTime        @default(now()) @db.Timestamp(0)
+  users         users           @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_library_folders_user")
+  library_items library_items[]
+
+  @@index([user_id], map: "idx_lib_folder_user")
+}
+
+model library_items {
+  id              String           @id @db.VarChar(64)
+  user_id         String           @db.VarChar(64)
+  folder_id       String?          @db.VarChar(64)
+  title           String           @db.VarChar(255)
+  content_type    String?          @default("TEXT") @db.VarChar(32)
+  content         String           @db.LongText
+  preview_text    String           @db.Text
+  source_metadata String?          @db.LongText
+  tags            String?          @db.LongText
+  created_at      DateTime         @default(now()) @db.Timestamp(0)
+  updated_at      DateTime         @default(now()) @db.Timestamp(0)
+  library_folders library_folders? @relation(fields: [folder_id], references: [id], onUpdate: NoAction, map: "fk_library_items_folder")
+  users           users            @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_library_items_user")
+
+  @@index([folder_id], map: "fk_library_items_folder")
+  @@index([created_at], map: "idx_lib_item_created")
+  @@index([content_type], map: "idx_lib_item_type")
+  @@index([user_id], map: "idx_lib_item_user")
+}
+
+model merchant_profiles {
+  id                    String                  @id @db.VarChar(64)
+  user_id               String                  @unique(map: "user_id") @db.VarChar(64)
+  store_name            String                  @db.VarChar(128)
+  status                String?                 @default("ACTIVE") @db.VarChar(32)
+  payout_account        String?                 @default("Verified ACH / Direct") @db.VarChar(128)
+  created_at            DateTime                @default(now()) @db.Timestamp(0)
+  users                 users                   @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_merchant_profiles_user")
+  merchant_transactions merchant_transactions[]
+
+  @@index([user_id], map: "idx_merchant_user")
+}
+
+model merchant_transactions {
+  id                String            @id @db.VarChar(64)
+  merchant_id       String            @db.VarChar(64)
+  order_id          String?           @db.VarChar(64)
+  amount            Decimal           @db.Decimal(10, 2)
+  fee               Decimal?          @default(0.00) @db.Decimal(10, 2)
+  net_payout        Decimal           @db.Decimal(10, 2)
+  status            String?           @default("COMPLETED") @db.VarChar(32)
+  created_at        DateTime          @default(now()) @db.Timestamp(0)
+  merchant_profiles merchant_profiles @relation(fields: [merchant_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_merchant_tx_profile")
+
+  @@index([merchant_id], map: "idx_merchant_tx")
+}
+
+model messages {
+  id              String           @id @db.VarChar(64)
+  conversation_id String           @db.VarChar(64)
+  role            messages_role
+  content         String           @db.LongText
+  status          messages_status? @default(completed)
+  model           String?          @db.VarChar(64)
+  tokens_used     Int?             @default(0)
+  created_at      DateTime         @default(now()) @db.Timestamp(3)
+  attachments     attachments[]
+  feedback        feedback[]
+  conversations   conversations    @relation(fields: [conversation_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_messages_conversation")
+
+  @@index([conversation_id, created_at], map: "idx_messages_conversation")
+}
+
+model notifications {
+  id         String                  @id @db.VarChar(64)
+  user_id    String?                 @db.VarChar(64)
+  role       String?                 @default("ALL") @db.VarChar(32)
+  title      String                  @db.VarChar(255)
+  message    String                  @db.Text
+  category   String?                 @default("General") @db.VarChar(64)
+  priority   notifications_priority? @default(normal)
+  icon_type  String?                 @default("bell") @db.VarChar(32)
+  is_read    Boolean?                @default(false)
+  created_at DateTime                @default(now()) @db.Timestamp(0)
+
+  @@index([created_at], map: "idx_created_at")
+  @@index([role], map: "idx_role")
+  @@index([user_id], map: "idx_user_id")
+}
+
+model organization_members {
+  id              String    @id @db.VarChar(64)
+  organization_id String    @db.VarChar(64)
+  user_id         String?   @db.VarChar(64)
+  email           String    @db.VarChar(160)
+  role            String    @default("VIEWER") @db.VarChar(32)
+  status          String    @default("ACTIVE") @db.VarChar(32)
+  invited_by      String?   @db.VarChar(64)
+  created_at      DateTime? @default(now()) @db.Timestamp(0)
+  updated_at      DateTime? @default(now()) @db.Timestamp(0)
+
+  @@unique([organization_id, email], map: "uq_org_member_email")
+  @@index([organization_id], map: "idx_org_members_org")
+  @@index([user_id], map: "idx_org_members_user")
+}
+
+model organizations {
+  id            String    @id @db.VarChar(64)
+  owner_user_id String    @db.VarChar(64)
+  name          String    @db.VarChar(160)
+  logo_url      String?   @db.VarChar(512)
+  contact_email String?   @db.VarChar(160)
+  contact_phone String?   @db.VarChar(64)
+  address       String?   @db.Text
+  website       String?   @db.VarChar(255)
+  timezone      String    @default("UTC") @db.VarChar(64)
+  date_format   String    @default("YYYY-MM-DD") @db.VarChar(32)
+  locale        String    @default("en-US") @db.VarChar(32)
+  created_at    DateTime? @default(now()) @db.Timestamp(0)
+  updated_at    DateTime? @default(now()) @db.Timestamp(0)
+
+  @@index([owner_user_id], map: "idx_org_owner")
+}
+
+model platform_settings {
+  id            String   @id @db.VarChar(64)
+  setting_key   String   @unique(map: "setting_key") @db.VarChar(128)
+  setting_value String   @db.LongText
+  category      String?  @default("general") @db.VarChar(64)
+  updated_by    String?  @default("SUPER_ADMIN") @db.VarChar(64)
+  updated_at    DateTime @default(now()) @db.Timestamp(0)
+}
+
+model pricing_plans {
+  id                 String               @id @db.VarChar(64)
+  name               String               @db.VarChar(128)
+  price              String               @db.VarChar(32)
+  billing_period     String               @db.VarChar(64)
+  description        String               @db.Text
+  features           String               @db.LongText
+  badge              String?              @db.VarChar(64)
+  is_current         Boolean?             @default(false)
+  active_subscribers Int?                 @default(0)
+  created_at         DateTime             @default(now()) @db.Timestamp(0)
+  updated_at         DateTime             @default(now()) @db.Timestamp(0)
+  user_subscriptions user_subscriptions[]
+}
+
+model search_history {
+  id           String   @id @db.VarChar(64)
+  user_id      String   @db.VarChar(64)
+  query        String   @db.VarChar(255)
+  result_count Int?     @default(0)
+  created_at   DateTime @default(now()) @db.Timestamp(0)
+  users        users    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_search_user")
+
+  @@index([user_id, created_at], map: "idx_search_history_user")
+}
+
+model seo_keywords {
+  id               String        @id @db.VarChar(64)
+  project_id       String?       @db.VarChar(64)
+  keyword          String        @db.VarChar(255)
+  search_volume    String?       @default("10,000/mo") @db.VarChar(64)
+  difficulty       String?       @default("Moderate") @db.VarChar(64)
+  difficulty_score Int?          @default(50)
+  cpc              String?       @default("$3.50") @db.VarChar(32)
+  intent           String?       @default("Commercial") @db.VarChar(64)
+  status           String?       @default("Targeted") @db.VarChar(64)
+  created_at       DateTime      @default(now()) @db.Timestamp(0)
+  seo_projects     seo_projects? @relation(fields: [project_id], references: [id], onUpdate: NoAction, map: "fk_seo_keywords_project")
+
+  @@index([project_id], map: "fk_seo_keywords_project")
+  @@index([keyword], map: "idx_seo_kw")
+  @@index([status], map: "idx_seo_status")
+}
+
+model seo_projects {
+  id             String         @id @db.VarChar(64)
+  user_id        String         @db.VarChar(64)
+  name           String         @db.VarChar(255)
+  domain         String         @db.VarChar(255)
+  target_country String?        @default("US") @db.VarChar(10)
+  created_at     DateTime       @default(now()) @db.Timestamp(0)
+  seo_keywords   seo_keywords[]
+  users          users          @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_seo_projects_user")
+
+  @@index([user_id], map: "idx_seo_user")
+}
+
+model settings_audit_logs {
+  id         String   @id @db.VarChar(64)
+  actor      String   @db.VarChar(128)
+  role       String   @db.VarChar(64)
+  action     String   @db.VarChar(128)
+  resource   String   @db.VarChar(255)
+  ip_address String?  @default("127.0.0.1") @db.VarChar(64)
+  status     String?  @default("SUCCESS") @db.VarChar(32)
+  created_at DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([created_at], map: "idx_audit_created")
+}
+
+model social_accounts {
+  id                      String    @id @db.VarChar(64)
+  user_id                 String    @db.VarChar(64)
+  platform                String    @db.VarChar(64)
+  platform_account_id     String?   @db.VarChar(128)
+  account_name            String?   @db.VarChar(128)
+  account_handle          String    @db.VarChar(128)
+  avatar_url              String?   @db.VarChar(500)
+  profile_url             String?   @db.VarChar(500)
+  description             String?   @db.VarChar(500)
+  status                  String?   @default("CONNECTED") @db.VarChar(32)
+  oauth_connected         Boolean   @default(false)
+  access_token_encrypted  String?   @db.Text
+  refresh_token_encrypted String?   @db.Text
+  token_expires_at        DateTime? @db.DateTime(0)
+  scopes                  String?   @db.Text
+  connected_at            DateTime  @default(now()) @db.Timestamp(0)
+  last_synced_at          DateTime? @db.DateTime(0)
+  last_error              String?   @db.VarChar(500)
+  users                   users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_social_accounts_user")
+
+  @@index([user_id], map: "idx_social_user")
+}
+
+model social_campaign_posts {
+  id               String           @id @db.VarChar(64)
+  campaign_id      String           @db.VarChar(64)
+  post_id          String           @db.VarChar(64)
+  user_id          String           @db.VarChar(64)
+  created_at       DateTime         @default(now()) @db.Timestamp(0)
+  social_campaigns social_campaigns @relation(fields: [campaign_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_scp_campaign")
+  social_posts     social_posts     @relation(fields: [post_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_scp_post")
+
+  @@unique([campaign_id, post_id], map: "uq_campaign_post")
+  @@index([campaign_id], map: "idx_scp_campaign")
+  @@index([post_id], map: "idx_scp_post")
+}
+
+model social_campaigns {
+  id                    String                  @id @db.VarChar(64)
+  user_id               String                  @db.VarChar(64)
+  name                  String                  @db.VarChar(255)
+  description           String?                 @db.Text
+  objective             String                  @default("Brand Awareness") @db.VarChar(120)
+  target_audience       String?                 @db.VarChar(255)
+  start_date            String                  @db.VarChar(32)
+  end_date              String                  @db.VarChar(32)
+  platforms_json        String                  @db.Text
+  status                social_campaigns_status @default(DRAFT)
+  assigned_reviewer_id  String?                 @db.VarChar(64)
+  created_at            DateTime                @default(now()) @db.Timestamp(0)
+  updated_at            DateTime                @default(now()) @db.Timestamp(0)
+  social_campaign_posts social_campaign_posts[]
+
+  @@index([assigned_reviewer_id], map: "idx_social_campaigns_reviewer")
+  @@index([user_id], map: "idx_social_campaigns_user")
+}
+
+model social_notifications {
+  id          String   @id @db.VarChar(64)
+  user_id     String   @db.VarChar(64)
+  type        String   @db.VarChar(48)
+  title       String   @db.VarChar(255)
+  message     String   @db.Text
+  post_id     String?  @db.VarChar(64)
+  campaign_id String?  @db.VarChar(64)
+  actor_id    String?  @db.VarChar(64)
+  is_read     Boolean  @default(false)
+  created_at  DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([user_id, is_read, created_at], map: "idx_snotif_user_read")
+}
+
+model social_oauth_states {
+  state          String   @id @db.VarChar(128)
+  user_id        String   @db.VarChar(64)
+  platform       String   @db.VarChar(32)
+  code_verifier  String?  @db.VarChar(128)
+  redirect_after String?  @db.VarChar(500)
+  expires_at     DateTime @db.DateTime(0)
+  created_at     DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([expires_at], map: "idx_oauth_state_expires")
+}
+
+model social_post_approval_history {
+  id           String       @id @db.VarChar(64)
+  post_id      String       @db.VarChar(64)
+  actor_id     String       @db.VarChar(64)
+  actor_name   String?      @db.VarChar(128)
+  actor_role   String       @db.VarChar(32)
+  action       String       @db.VarChar(48)
+  from_status  String?      @db.VarChar(32)
+  to_status    String?      @db.VarChar(32)
+  comment      String?      @db.Text
+  created_at   DateTime     @default(now()) @db.Timestamp(0)
+  social_posts social_posts @relation(fields: [post_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_spah_post")
+
+  @@index([post_id], map: "idx_spah_post")
+}
+
+model social_post_comments {
+  id           String       @id @db.VarChar(64)
+  post_id      String       @db.VarChar(64)
+  user_id      String       @db.VarChar(64)
+  user_name    String?      @db.VarChar(128)
+  user_role    String       @db.VarChar(32)
+  comment      String       @db.Text
+  decision     String?      @db.VarChar(32)
+  created_at   DateTime     @default(now()) @db.Timestamp(0)
+  social_posts social_posts @relation(fields: [post_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_spc_post")
+
+  @@index([post_id], map: "idx_spc_post")
+}
+
+model social_posts {
+  id                           String                         @id @db.VarChar(64)
+  user_id                      String                         @db.VarChar(64)
+  platform                     String                         @db.VarChar(64)
+  platforms_json               String?                        @db.Text
+  title                        String                         @db.VarChar(255)
+  content                      String                         @db.Text
+  format                       String?                        @default("Thought Leadership") @db.VarChar(64)
+  has_media                    Boolean                        @default(false)
+  attachment_id                String?                        @db.VarChar(64)
+  media_url                    String?                        @db.VarChar(500)
+  media_type                   String?                        @db.VarChar(32)
+  scheduled_date               String                         @db.VarChar(64)
+  scheduled_time               String                         @default("09:00") @db.VarChar(16)
+  scheduled_at_utc             DateTime?                      @db.DateTime(0)
+  timezone                     String                         @default("UTC") @db.VarChar(64)
+  cancelled_at                 DateTime?                      @db.Timestamp(0)
+  status                       String?                        @default("Scheduled") @db.VarChar(32)
+  approval_status              social_posts_approval_status   @default(DRAFT)
+  assigned_creator_id          String?                        @db.VarChar(64)
+  assigned_reviewer_id         String?                        @db.VarChar(64)
+  submitted_at                 DateTime?                      @db.Timestamp(0)
+  reviewed_at                  DateTime?                      @db.Timestamp(0)
+  reviewed_by                  String?                        @db.VarChar(64)
+  created_at                   DateTime                       @default(now()) @db.Timestamp(0)
+  social_campaign_posts        social_campaign_posts[]
+  social_post_approval_history social_post_approval_history[]
+  social_post_comments         social_post_comments[]
+  users                        users                          @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_social_posts_user")
+  social_reminders             social_reminders[]
+
+  @@index([approval_status], map: "idx_social_post_approval")
+  @@index([assigned_creator_id], map: "idx_social_post_creator")
+  @@index([assigned_reviewer_id], map: "idx_social_post_reviewer")
+  @@index([status], map: "idx_social_post_status")
+  @@index([user_id], map: "idx_social_post_user")
+  @@index([attachment_id], map: "idx_social_posts_attachment")
+  @@index([status, scheduled_at_utc], map: "idx_social_posts_sched_utc")
+}
+
+model social_reminders {
+  id                String                         @id @db.VarChar(64)
+  post_id           String                         @db.VarChar(64)
+  user_id           String                         @db.VarChar(64)
+  reminder_type     social_reminders_reminder_type
+  scheduled_for_utc DateTime                       @db.DateTime(0)
+  status            social_reminders_status        @default(SENT)
+  notification_id   String?                        @db.VarChar(64)
+  message           String                         @db.Text
+  sent_at           DateTime?                      @db.Timestamp(0)
+  created_at        DateTime                       @default(now()) @db.Timestamp(0)
+  social_posts      social_posts                   @relation(fields: [post_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_sr_post")
+
+  @@unique([post_id, reminder_type, scheduled_for_utc], map: "uq_post_reminder_instance")
+  @@index([user_id, created_at], map: "idx_sr_user_created")
+}
+
+model social_scheduler_locks {
+  lock_name        String    @id @db.VarChar(64)
+  locked_by        String    @db.VarChar(128)
+  locked_until     DateTime  @db.DateTime(0)
+  last_run_at      DateTime? @db.DateTime(0)
+  last_result_json String?   @db.Text
+}
+
+model social_team_members {
+  id          String                        @id @db.VarChar(64)
+  user_id     String                        @unique(map: "uq_social_team_user") @db.VarChar(64)
+  team_role   social_team_members_team_role @default(CREATOR)
+  assigned_by String?                       @db.VarChar(64)
+  created_at  DateTime                      @default(now()) @db.Timestamp(0)
+  updated_at  DateTime                      @default(now()) @db.Timestamp(0)
+}
+
+model social_user_settings {
+  user_id                  String   @id @db.VarChar(64)
+  timezone                 String   @default("UTC") @db.VarChar(64)
+  reminder_24h_enabled     Boolean  @default(true)
+  reminder_1h_enabled      Boolean  @default(true)
+  reminder_due_enabled     Boolean  @default(true)
+  reminder_overdue_enabled Boolean  @default(true)
+  updated_at               DateTime @default(now()) @db.Timestamp(0)
+}
+
+model software_conversations {
+  id          String   @id @db.VarChar(64)
+  software_id String   @db.VarChar(64)
+  tenant_id   String   @db.VarChar(64)
+  user_id     String   @db.VarChar(64)
+  title       String   @db.VarChar(255)
+  created_at  DateTime @default(now()) @db.Timestamp(0)
+  updated_at  DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([software_id, tenant_id, user_id], map: "idx_soft_conv_lookup")
+  @@index([software_id], map: "idx_software_conv_integration")
+}
+
+model software_integration_audit_logs {
+  id          String   @id @db.VarChar(64)
+  software_id String   @db.VarChar(64)
+  tenant_id   String?  @default("global") @db.VarChar(64)
+  user_id     String?  @default("system") @db.VarChar(64)
+  event_type  String   @db.VarChar(64)
+  details     String?  @db.LongText
+  ip_address  String?  @db.VarChar(64)
+  created_at  DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([software_id, event_type], map: "idx_int_audit")
+  @@index([software_id], map: "idx_software_audit_integration")
+}
+
+model software_integrations {
+  id                  String                                    @id @db.VarChar(64)
+  software_id         String                                    @unique(map: "software_id") @db.VarChar(64)
+  software_name       String                                    @db.VarChar(120)
+  integration_status  software_integrations_integration_status? @default(INTEGRATION_PENDING)
+  integration_type    String?                                   @default("REST_EMBEDDED") @db.VarChar(64)
+  api_key_hash        String?                                   @db.VarChar(128)
+  api_key_prefix      String?                                   @db.VarChar(16)
+  allowed_origins     String?                                   @db.LongText
+  allowed_tools       String?                                   @db.LongText
+  allowed_roles       String?                                   @db.LongText
+  ai_name             String?                                   @default("Kiaan AI") @db.VarChar(100)
+  welcome_message     String?                                   @db.Text
+  system_instructions String?                                   @db.Text
+  configuration       String?                                   @db.LongText
+  integration_version Int?                                      @default(1)
+  created_at          DateTime                                  @default(now()) @db.Timestamp(0)
+  updated_at          DateTime                                  @default(now()) @db.Timestamp(0)
+
+  @@index([software_id, integration_status], map: "idx_int_software")
+}
+
+model store_categories {
+  id             String           @id @db.VarChar(64)
+  name           String           @db.VarChar(128)
+  slug           String           @unique(map: "slug") @db.VarChar(128)
+  icon           String?          @default("store") @db.VarChar(64)
+  store_products store_products[]
+}
+
+model store_orders {
+  id             String   @id @db.VarChar(64)
+  user_id        String   @db.VarChar(64)
+  total_amount   Decimal  @db.Decimal(10, 2)
+  status         String?  @default("COMPLETED") @db.VarChar(32)
+  payment_status String?  @default("PAID") @db.VarChar(32)
+  items_count    Int?     @default(1)
+  created_at     DateTime @default(now()) @db.Timestamp(0)
+  users          users    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_store_orders_user")
+
+  @@index([user_id], map: "idx_order_user")
+}
+
+model store_products {
+  id               String           @id @db.VarChar(64)
+  category_id      String           @db.VarChar(64)
+  title            String           @db.VarChar(255)
+  description      String           @db.Text
+  price            Decimal          @db.Decimal(10, 2)
+  compare_price    Decimal?         @db.Decimal(10, 2)
+  rating           Float?           @default(5) @db.Float
+  reviews_count    Int?             @default(42)
+  badge            String?          @db.VarChar(64)
+  tags             String?          @db.LongText
+  stock_status     String?          @default("IN_STOCK") @db.VarChar(32)
+  created_at       DateTime         @default(now()) @db.Timestamp(0)
+  store_categories store_categories @relation(fields: [category_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_store_products_category")
+
+  @@index([category_id], map: "idx_store_cat")
+}
+
+model support_messages {
+  id              String          @id @db.VarChar(64)
+  ticket_id       String          @db.VarChar(64)
+  sender_id       String          @db.VarChar(64)
+  sender_role     String?         @default("USER") @db.VarChar(32)
+  message         String          @db.Text
+  created_at      DateTime        @default(now()) @db.Timestamp(0)
+  support_tickets support_tickets @relation(fields: [ticket_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_support_messages_ticket")
+
+  @@index([ticket_id], map: "idx_msg_ticket")
+}
+
+model support_tickets {
+  id               String             @id @db.VarChar(64)
+  user_id          String             @db.VarChar(64)
+  user_email       String             @db.VarChar(150)
+  user_name        String             @db.VarChar(128)
+  subject          String             @db.VarChar(255)
+  category         String?            @default("Technical") @db.VarChar(64)
+  status           String?            @default("OPEN") @db.VarChar(32)
+  priority         String?            @default("Medium") @db.VarChar(32)
+  message          String             @db.Text
+  created_at       DateTime           @default(now()) @db.Timestamp(0)
+  updated_at       DateTime           @default(now()) @db.Timestamp(0)
+  support_messages support_messages[]
+  users            users              @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_support_tickets_user")
+
+  @@index([priority], map: "idx_ticket_priority")
+  @@index([status], map: "idx_ticket_status")
+  @@index([user_id], map: "idx_ticket_user")
+}
+
+model usage_records {
+  id             String   @id @db.VarChar(64)
+  user_id        String   @db.VarChar(64)
+  operation_type String   @db.VarChar(64)
+  units          Int?     @default(1)
+  details        String?  @db.LongText
+  created_at     DateTime @default(now()) @db.Timestamp(0)
+  users          users    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_usage_records_user")
+
+  @@index([created_at], map: "idx_usage_created")
+  @@index([operation_type], map: "idx_usage_type")
+  @@index([user_id], map: "idx_usage_user")
+}
+
+model user_memories {
+  id              String                     @id @db.VarChar(64)
+  user_id         String                     @db.VarChar(64)
+  key_name        String                     @db.VarChar(128)
+  value_text      String                     @db.Text
+  category        String?                    @default("general") @db.VarChar(64)
+  created_at      DateTime                   @default(now()) @db.Timestamp(0)
+  updated_at      DateTime                   @default(now()) @db.Timestamp(0)
+  memory_type     user_memories_memory_type? @default(user)
+  software_id     String?                    @db.VarChar(64)
+  project_id      String?                    @db.VarChar(64)
+  conversation_id String?                    @db.VarChar(64)
+  metadata        String?                    @db.LongText
+  expires_at      DateTime?                  @db.Timestamp(0)
+  version         Int?                       @default(1)
+  users           users                      @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_memories_user")
+
+  @@index([conversation_id, memory_type], map: "idx_memories_conversation")
+  @@index([expires_at], map: "idx_memories_expires")
+  @@index([software_id, memory_type], map: "idx_memories_software")
+  @@index([user_id, key_name], map: "idx_memories_user_key")
+  @@index([user_id, memory_type], map: "idx_memories_user_type")
+}
+
+model user_quotas {
+  id                     String   @id @db.VarChar(64)
+  user_id                String   @unique(map: "user_id") @db.VarChar(64)
+  plan_tier              String?  @default("Pro Creator & Marketer") @db.VarChar(64)
+  max_chats_per_month    Int?     @default(1000)
+  used_chats             Int?     @default(14)
+  max_searches_per_month Int?     @default(500)
+  used_searches          Int?     @default(8)
+  max_storage_bytes      BigInt?  @default(10737418240)
+  used_storage_bytes     BigInt?  @default(128974848)
+  reset_date             DateTime @default(now()) @db.Timestamp(0)
+  users                  users    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_user_quotas_user")
+
+  @@index([user_id], map: "idx_quota_user")
+}
+
+model user_subscriptions {
+  id            String        @id @db.VarChar(64)
+  user_id       String        @db.VarChar(64)
+  plan_id       String        @db.VarChar(64)
+  status        String?       @default("ACTIVE") @db.VarChar(32)
+  billing_cycle String?       @default("MONTHLY") @db.VarChar(32)
+  started_at    DateTime      @default(now()) @db.Timestamp(0)
+  expires_at    DateTime?     @db.Timestamp(0)
+  pricing_plans pricing_plans @relation(fields: [plan_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_user_subs_plan")
+  users         users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_user_subs_user")
+
+  @@index([plan_id], map: "fk_user_subs_plan")
+  @@index([status], map: "idx_sub_status")
+  @@index([user_id], map: "idx_sub_user")
+}
+
+model user_template_deployments {
+  id                  String              @id @db.VarChar(64)
+  user_id             String              @db.VarChar(64)
+  template_id         String              @db.VarChar(64)
+  deployed_at         DateTime            @default(now()) @db.Timestamp(0)
+  target_environment  String?             @default("workspace") @db.VarChar(64)
+  deployment_status   String?             @default("ACTIVE") @db.VarChar(32)
+  config              String?             @db.LongText
+  warehouse_templates warehouse_templates @relation(fields: [template_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_template_deploy_tpl")
+  users               users               @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_template_deploy_user")
+
+  @@index([template_id], map: "idx_deploy_template")
+  @@index([user_id], map: "idx_deploy_user")
+}
+
+model users {
+  id                        String                      @id @db.VarChar(64)
+  name                      String                      @db.VarChar(100)
+  email                     String?                     @unique(map: "email") @db.VarChar(150)
+  password_hash             String?                     @db.VarChar(255)
+  avatar_initials           String?                     @default("AM") @db.VarChar(10)
+  plan_badge                String?                     @default("Workspace Member") @db.VarChar(50)
+  role                      users_role                  @default(USER)
+  created_at                DateTime                    @default(now()) @db.Timestamp(0)
+  ad_campaigns              ad_campaigns[]
+  conversations             conversations[]
+  creator_payouts           creator_payouts[]
+  creator_profiles          creator_profiles?
+  creator_submissions       creator_submissions[]
+  crm_activities            crm_activities[]
+  crm_contacts              crm_contacts[]
+  crm_deals                 crm_deals[]
+  crm_projects              crm_projects[]
+  crm_tasks                 crm_tasks[]
+  email_accounts            email_accounts[]
+  email_messages            email_messages[]
+  library_folders           library_folders[]
+  library_items             library_items[]
+  merchant_profiles         merchant_profiles?
+  search_history            search_history[]
+  seo_projects              seo_projects[]
+  social_accounts           social_accounts[]
+  social_posts              social_posts[]
+  store_orders              store_orders[]
+  support_tickets           support_tickets[]
+  usage_records             usage_records[]
+  user_memories             user_memories[]
+  user_quotas               user_quotas?
+  user_subscriptions        user_subscriptions[]
+  user_template_deployments user_template_deployments[]
+  video_assets              video_assets[]
+  video_exports             video_exports[]
+  video_jobs                video_jobs[]
+  video_projects            video_projects[]
+}
+
+model video_assets {
+  id                                                        String                        @id @db.VarChar(64)
+  user_id                                                   String                        @db.VarChar(64)
+  project_id                                                String?                       @db.VarChar(64)
+  library_item_id                                           String?                       @db.VarChar(64)
+  asset_role                                                video_assets_asset_role
+  title                                                     String                        @db.VarChar(255)
+  storage_provider                                          video_assets_storage_provider @default(local)
+  storage_key                                               String                        @db.VarChar(500)
+  original_name                                             String?                       @db.VarChar(255)
+  mime_type                                                 String                        @db.VarChar(120)
+  file_size                                                 BigInt                        @default(0)
+  width                                                     Int?
+  height                                                    Int?
+  fps                                                       Decimal?                      @db.Decimal(6, 2)
+  duration_seconds                                          Decimal?                      @db.Decimal(10, 3)
+  codec                                                     String?                       @db.VarChar(64)
+  metadata_source                                           video_assets_metadata_source  @default(none)
+  metadata_json                                             String?                       @db.LongText
+  created_at                                                DateTime                      @default(now()) @db.Timestamp(0)
+  video_projects                                            video_projects?               @relation(fields: [project_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_va_project")
+  users                                                     users                         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_va_user")
+  video_exports_video_exports_output_asset_idTovideo_assets video_exports[]               @relation("video_exports_output_asset_idTovideo_assets")
+  video_exports_video_exports_source_asset_idTovideo_assets video_exports[]               @relation("video_exports_source_asset_idTovideo_assets")
+  video_jobs_video_jobs_output_asset_idTovideo_assets       video_jobs[]                  @relation("video_jobs_output_asset_idTovideo_assets")
+  video_jobs_video_jobs_source_asset_idTovideo_assets       video_jobs[]                  @relation("video_jobs_source_asset_idTovideo_assets")
+
+  @@index([library_item_id], map: "idx_va_library_item")
+  @@index([project_id, created_at], map: "idx_va_project_created")
+  @@index([asset_role], map: "idx_va_role")
+  @@index([user_id, created_at], map: "idx_va_user_created")
+}
+
+model video_exports {
+  id                                                       String               @id @db.VarChar(64)
+  user_id                                                  String               @db.VarChar(64)
+  project_id                                               String               @db.VarChar(64)
+  source_asset_id                                          String?              @db.VarChar(64)
+  output_asset_id                                          String?              @db.VarChar(64)
+  queue_job_id                                             String?              @db.VarChar(128)
+  trim_start_sec                                           Decimal              @default(0.000) @db.Decimal(10, 3)
+  trim_end_sec                                             Decimal?             @db.Decimal(10, 3)
+  resolution                                               String               @default("480p") @db.VarChar(16)
+  aspect_ratio                                             String               @default("16:9") @db.VarChar(16)
+  fps                                                      Int                  @default(24)
+  output_format                                            String               @default("mp4") @db.VarChar(16)
+  status                                                   video_exports_status @default(pending)
+  progress                                                 Int                  @default(0)
+  error_message                                            String?              @db.Text
+  download_count                                           Int                  @default(0)
+  created_at                                               DateTime             @default(now()) @db.Timestamp(0)
+  updated_at                                               DateTime             @default(now()) @db.Timestamp(0)
+  completed_at                                             DateTime?            @db.Timestamp(0)
+  video_assets_video_exports_output_asset_idTovideo_assets video_assets?        @relation("video_exports_output_asset_idTovideo_assets", fields: [output_asset_id], references: [id], onUpdate: NoAction, map: "fk_ve_output_asset")
+  video_projects                                           video_projects       @relation(fields: [project_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_ve_project")
+  video_assets_video_exports_source_asset_idTovideo_assets video_assets?        @relation("video_exports_source_asset_idTovideo_assets", fields: [source_asset_id], references: [id], onUpdate: NoAction, map: "fk_ve_source_asset")
+  users                                                    users                @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_ve_user")
+
+  @@index([output_asset_id], map: "fk_ve_output_asset")
+  @@index([source_asset_id], map: "fk_ve_source_asset")
+  @@index([project_id, created_at], map: "idx_ve_project_created")
+  @@index([status], map: "idx_ve_status")
+  @@index([user_id, created_at], map: "idx_ve_user_created")
+}
+
+model video_jobs {
+  id                                                    String              @id @db.VarChar(64)
+  user_id                                               String              @db.VarChar(64)
+  project_id                                            String?             @db.VarChar(64)
+  job_type                                              video_jobs_job_type
+  model_name                                            String              @db.VarChar(128)
+  prompt                                                String              @db.Text
+  negative_prompt                                       String?             @db.Text
+  params_json                                           String?             @db.LongText
+  source_asset_id                                       String?             @db.VarChar(64)
+  output_asset_id                                       String?             @db.VarChar(64)
+  gateway_job_id                                        String?             @db.VarChar(128)
+  status                                                video_jobs_status   @default(queued)
+  progress                                              Int                 @default(0)
+  status_message                                        String?             @db.VarChar(255)
+  error_message                                         String?             @db.Text
+  started_at                                            DateTime?           @db.Timestamp(0)
+  completed_at                                          DateTime?           @db.Timestamp(0)
+  created_at                                            DateTime            @default(now()) @db.Timestamp(0)
+  updated_at                                            DateTime            @default(now()) @db.Timestamp(0)
+  video_assets_video_jobs_output_asset_idTovideo_assets video_assets?       @relation("video_jobs_output_asset_idTovideo_assets", fields: [output_asset_id], references: [id], onUpdate: NoAction, map: "fk_vj_output_asset")
+  video_projects                                        video_projects?     @relation(fields: [project_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_vj_project")
+  video_assets_video_jobs_source_asset_idTovideo_assets video_assets?       @relation("video_jobs_source_asset_idTovideo_assets", fields: [source_asset_id], references: [id], onUpdate: NoAction, map: "fk_vj_source_asset")
+  users                                                 users               @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_vj_user")
+
+  @@index([output_asset_id], map: "fk_vj_output_asset")
+  @@index([source_asset_id], map: "fk_vj_source_asset")
+  @@index([project_id], map: "idx_vj_project")
+  @@index([status], map: "idx_vj_status")
+  @@index([user_id, created_at], map: "idx_vj_user_created")
+}
+
+model video_projects {
+  id               String                @id @db.VarChar(64)
+  user_id          String                @db.VarChar(64)
+  title            String                @db.VarChar(200)
+  description      String?               @db.Text
+  status           video_projects_status @default(DRAFT)
+  active_asset_id  String?               @db.VarChar(64)
+  edit_config_json String?               @db.LongText
+  created_at       DateTime              @default(now()) @db.Timestamp(0)
+  updated_at       DateTime              @default(now()) @db.Timestamp(0)
+  video_assets     video_assets[]
+  video_exports    video_exports[]
+  video_jobs       video_jobs[]
+  users            users                 @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_vp_user")
+
+  @@index([active_asset_id], map: "idx_vp_active_asset")
+  @@index([status], map: "idx_vp_status")
+  @@index([user_id, updated_at], map: "idx_vp_user_updated")
+}
+
+model warehouse_categories {
+  id            String  @id @db.VarChar(64)
+  name          String  @unique(map: "name") @db.VarChar(64)
+  slug          String  @unique(map: "slug") @db.VarChar(64)
+  icon          String? @default("package") @db.VarChar(64)
+  display_order Int?    @default(0)
+}
+
+model warehouse_templates {
+  id                        String                      @id @db.VarChar(64)
+  title                     String                      @db.VarChar(255)
+  description               String                      @db.Text
+  category                  String                      @db.VarChar(64)
+  creator_name              String                      @db.VarChar(128)
+  creator_id                String?                     @db.VarChar(64)
+  is_verified_creator       Boolean?                    @default(true)
+  tags                      String                      @db.LongText
+  licensing                 String?                     @default("Commercial Pro") @db.VarChar(64)
+  downloads                 Int?                        @default(0)
+  likes                     Int?                        @default(0)
+  format                    String?                     @default("Structured Blueprint") @db.VarChar(64)
+  rating                    Float?                      @default(4.9) @db.Float
+  moderation_status         String?                     @default("APPROVED") @db.VarChar(32)
+  is_saved                  Boolean?                    @default(false)
+  created_at                DateTime                    @default(now()) @db.Timestamp(0)
+  user_template_deployments user_template_deployments[]
+
+  @@index([category], map: "idx_wh_cat")
+  @@index([rating], map: "idx_wh_rating")
+  @@index([moderation_status], map: "idx_wh_status")
+}
+
+enum feedback_rating {
+  like
+  dislike
+}
+
+enum messages_role {
+  user
+  assistant
+  system
+}
+
+enum social_team_members_team_role {
+  CREATOR
+  REVIEWER
+  ADMIN
+}
+
+enum knowledge_versions_status {
+  DRAFT
+  PROCESSING
+  PUBLISHED
+  ROLLED_BACK
+}
+
+enum social_reminders_reminder_type {
+  REMINDER_24H
+  REMINDER_1H
+  DUE_TIME
+  OVERDUE
+  PENDING_APPROVAL
+}
+
+enum software_integrations_integration_status {
+  INTEGRATION_PENDING
+  CONFIGURED
+  ACTIVE
+  DISABLED
+  ERROR
+}
+
+enum video_jobs_job_type {
+  t2v
+  i2v
+}
+
+enum messages_status {
+  pending
+  completed
+  failed
+  cancelled
+}
+
+enum video_assets_asset_role {
+  source_image
+  uploaded_video
+  generated_video
+  exported_video
+  thumbnail
+}
+
+enum video_projects_status {
+  DRAFT
+  ACTIVE
+  PROCESSING
+  READY
+  FAILED
+  ARCHIVED
+}
+
+enum crm_activities_activity_type {
+  NOTE
+  CALL
+  EMAIL
+  MEETING
+  STAGE_CHANGE
+}
+
+enum social_reminders_status {
+  PENDING
+  SENT
+  CANCELLED
+  SKIPPED
+}
+
+enum crm_tasks_priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum notifications_priority {
+  high
+  normal
+  low
+}
+
+enum users_role {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum video_assets_storage_provider {
+  local
+  minio
+}
+
+enum crm_deals_stage {
+  NEW_LEAD
+  CONTACTED
+  QUALIFIED
+  OPPORTUNITY
+  PROPOSAL
+  NEGOTIATION
+  WON
+  LOST
+}
+
+enum crm_tasks_status {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum user_memories_memory_type {
+  conversation
+  user
+  project
+  task
+  software
+  summary
+}
+
+enum crm_contacts_type {
+  LEAD
+  CUSTOMER
+  PARTNER
+  VENDOR
+}
+
+enum knowledge_documents_processing_status {
+  PENDING
+  PROCESSING
+  INDEXED
+  FAILED
+}
+
+enum social_campaigns_status {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+}
+
+enum knowledge_documents_publishing_status {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum video_jobs_status {
+  queued
+  processing
+  completed
+  failed
+  cancelled
+}
+
+enum video_exports_status {
+  pending
+  processing
+  completed
+  failed
+  cancelled
+}
+
+enum video_assets_metadata_source {
+  ffprobe
+  engine
+  magic_bytes @map("magic-bytes")
+  none
+}
+
+enum social_posts_approval_status {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  CHANGES_REQUESTED
+}

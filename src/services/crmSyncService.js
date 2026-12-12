@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { decryptCredentials } from './crmSyncCrypto.js';
 import { createCrmAdapter } from './crmAdapters/webhookAdapter.js';
 
@@ -38,9 +38,8 @@ export const CrmSyncService = {
     if (!connectionId || !userId) {
       throw new CrmSyncValidationError('Connection ID and authenticated user are required.', 400);
     }
-    const pool = getPool();
-    const [rows] = await pool.query('SELECT * FROM crm_sync_connections WHERE id = ? LIMIT 1', [connectionId]);
-    const row = rows?.[0];
+    const prisma = getPrisma();
+    const row = await prisma.crm_sync_connections.findUnique({ where: { id: connectionId } });
 
     if (!canAccessConnection(row, userId, organizationId)) {
       throw new CrmSyncValidationError('CRM connection not found.', 404);
@@ -71,11 +70,19 @@ export const CrmSyncService = {
   },
 
   async loadMappings(connectionId) {
-    const pool = getPool();
-    const [rows] = await pool.query(
-      'SELECT id, connection_id, entity_type, internal_field, external_field, is_required FROM crm_sync_mappings WHERE connection_id = ? ORDER BY entity_type ASC, internal_field ASC',
-      [connectionId]
-    );
+    const prisma = getPrisma();
+    const rows = await prisma.crm_sync_mappings.findMany({
+      where: { connection_id: connectionId },
+      select: {
+        id: true,
+        connection_id: true,
+        entity_type: true,
+        internal_field: true,
+        external_field: true,
+        is_required: true
+      },
+      orderBy: [{ entity_type: 'asc' }, { internal_field: 'asc' }]
+    });
     return (rows || []).map((m) => ({
       id: m.id,
       connectionId: m.connection_id,

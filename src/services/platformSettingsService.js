@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import { config } from '../config/index.js';
 
 const CACHE_TTL_MS = 15_000;
@@ -41,18 +41,22 @@ export const PlatformSettingsService = {
 
     const defaults = getDefaultPlatformSettings();
     try {
-      const pool = getPool();
-      const [rows] = await pool.query(
-        'SELECT setting_key, setting_value FROM platform_settings WHERE setting_key IN (?, ?, ?, ?, ?, ?)',
-        [
-          'maintenance_mode',
-          'default_model',
-          'strict_citation_grounding',
-          'chat_hourly_cap',
-          'search_hourly_cap',
-          'session_timeout_minutes'
-        ]
-      );
+      const prisma = getPrisma();
+      const rows = await prisma.platform_settings.findMany({
+        where: {
+          setting_key: {
+            in: [
+              'maintenance_mode',
+              'default_model',
+              'strict_citation_grounding',
+              'chat_hourly_cap',
+              'search_hourly_cap',
+              'session_timeout_minutes'
+            ]
+          }
+        },
+        select: { setting_key: true, setting_value: true }
+      });
 
       const rawMap = {};
       for (const r of rows || []) {

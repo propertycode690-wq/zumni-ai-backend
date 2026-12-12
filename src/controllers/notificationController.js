@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 
 function formatRelativeTime(dateInput) {
   if (!dateInput) return 'just now';
@@ -24,19 +24,37 @@ export class NotificationController {
    */
   static async list(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userRole = (req.user?.role || 'USER').toUpperCase();
       const userId = req.user?.id || 'user_default';
 
-      const [rows] = await pool.query(
-        `SELECT id, user_id, role, title, message, category, priority, icon_type, is_read, created_at
-         FROM notifications
-         WHERE (user_id = ?)
-            OR (user_id IS NULL AND (role = ? OR role = 'ALL' OR (role = 'ADMIN' AND ? = 'SUPER_ADMIN')))
-         ORDER BY created_at DESC
-         LIMIT 50`,
-        [userId, userRole, userRole]
-      );
+      const roleMatches = [{ role: userRole }, { role: 'ALL' }];
+      if (userRole === 'SUPER_ADMIN') {
+        roleMatches.push({ role: 'ADMIN' });
+      }
+
+      const rows = await prisma.notifications.findMany({
+        where: {
+          OR: [
+            { user_id: userId },
+            { user_id: null, OR: roleMatches }
+          ]
+        },
+        select: {
+          id: true,
+          user_id: true,
+          role: true,
+          title: true,
+          message: true,
+          category: true,
+          priority: true,
+          icon_type: true,
+          is_read: true,
+          created_at: true
+        },
+        orderBy: { created_at: 'desc' },
+        take: 50
+      });
 
       const notifications = rows.map((r) => ({
         id: r.id,
@@ -71,7 +89,7 @@ export class NotificationController {
    */
   static async create(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userRole = (req.user?.role || 'USER').toUpperCase();
       const callerId = req.user?.id || 'user_default';
 
@@ -100,11 +118,20 @@ export class NotificationController {
       const cleanCategory = (category && typeof category === 'string') ? category.trim() : 'General';
       const cleanIcon = (iconType && typeof iconType === 'string') ? iconType.trim() : 'bell';
 
-      await pool.query(
-        `INSERT INTO notifications (id, user_id, role, title, message, category, priority, icon_type, is_read, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, FALSE, NOW())`,
-        [id, targetUserId, targetRole, title.trim(), message.trim(), cleanCategory, cleanPriority, cleanIcon]
-      );
+      await prisma.notifications.create({
+        data: {
+          id,
+          user_id: targetUserId,
+          role: targetRole,
+          title: title.trim(),
+          message: message.trim(),
+          category: cleanCategory,
+          priority: cleanPriority,
+          icon_type: cleanIcon,
+          is_read: false,
+          created_at: new Date()
+        }
+      });
 
       return res.status(201).json({
         success: true,
@@ -137,15 +164,17 @@ export class NotificationController {
       const { id } = req.params;
       const userRole = (req.user?.role || 'USER').toUpperCase();
       const userId = req.user?.id || 'user_default';
-      const pool = getPool();
+      const prisma = getPrisma();
 
       // Check existence and ownership
-      const [rows] = await pool.query('SELECT id, user_id, role FROM notifications WHERE id = ?', [id]);
-      if (rows.length === 0) {
+      const notif = await prisma.notifications.findUnique({
+        where: { id },
+        select: { id: true, user_id: true, role: true }
+      });
+      if (!notif) {
         return res.status(404).json({ success: false, error: 'Notification not found.' });
       }
 
-      const notif = rows[0];
       const isOwner = notif.user_id === userId;
       const isBroadcastForRole = !notif.user_id && (notif.role === userRole || notif.role === 'ALL' || (notif.role === 'ADMIN' && userRole === 'SUPER_ADMIN'));
       const isSuperAdmin = userRole === 'SUPER_ADMIN';
@@ -154,7 +183,10 @@ export class NotificationController {
         return res.status(403).json({ success: false, error: 'Forbidden: Cannot modify another user\'s notification.' });
       }
 
-      await pool.query('UPDATE notifications SET is_read = TRUE WHERE id = ?', [id]);
+      await prisma.notifications.update({
+        where: { id },
+        data: { is_read: true }
+      });
       return res.status(200).json({ success: true, id, isRead: true });
     } catch (err) {
       console.error('[NotificationController] markRead error:', err.message);
@@ -168,17 +200,24 @@ export class NotificationController {
    */
   static async markAllRead(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userRole = (req.user?.role || 'USER').toUpperCase();
       const userId = req.user?.id || 'user_default';
 
-      await pool.query(
-        `UPDATE notifications 
-         SET is_read = TRUE 
-         WHERE (user_id = ?) 
-            OR (user_id IS NULL AND (role = ? OR role = 'ALL' OR (role = 'ADMIN' AND ? = 'SUPER_ADMIN')))`,
-        [userId, userRole, userRole]
-      );
+      const roleMatches = [{ role: userRole }, { role: 'ALL' }];
+      if (userRole === 'SUPER_ADMIN') {
+        roleMatches.push({ role: 'ADMIN' });
+      }
+
+      await prisma.notifications.updateMany({
+        where: {
+          OR: [
+            { user_id: userId },
+            { user_id: null, OR: roleMatches }
+          ]
+        },
+        data: { is_read: true }
+      });
 
       return res.status(200).json({ success: true, message: 'All notifications marked as read.' });
     } catch (err) {
@@ -196,14 +235,16 @@ export class NotificationController {
       const { id } = req.params;
       const userRole = (req.user?.role || 'USER').toUpperCase();
       const userId = req.user?.id || 'user_default';
-      const pool = getPool();
+      const prisma = getPrisma();
 
-      const [rows] = await pool.query('SELECT id, user_id, role FROM notifications WHERE id = ?', [id]);
-      if (rows.length === 0) {
+      const notif = await prisma.notifications.findUnique({
+        where: { id },
+        select: { id: true, user_id: true, role: true }
+      });
+      if (!notif) {
         return res.status(404).json({ success: false, error: 'Notification not found.' });
       }
 
-      const notif = rows[0];
       const isOwner = notif.user_id === userId;
       const isPrivileged = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
 
@@ -211,7 +252,7 @@ export class NotificationController {
         return res.status(403).json({ success: false, error: 'Forbidden: Cannot delete another user\'s notification.' });
       }
 
-      await pool.query('DELETE FROM notifications WHERE id = ?', [id]);
+      await prisma.notifications.delete({ where: { id } });
       return res.status(200).json({ success: true, id });
     } catch (err) {
       console.error('[NotificationController] delete error:', err.message);
@@ -225,14 +266,14 @@ export class NotificationController {
    */
   static async clearAll(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const userRole = (req.user?.role || 'USER').toUpperCase();
       const userId = req.user?.id || 'user_default';
 
       if (userRole === 'SUPER_ADMIN') {
-        await pool.query('DELETE FROM notifications');
+        await prisma.notifications.deleteMany({});
       } else {
-        await pool.query('DELETE FROM notifications WHERE user_id = ?', [userId]);
+        await prisma.notifications.deleteMany({ where: { user_id: userId } });
       }
 
       return res.status(200).json({ success: true, message: 'Notifications cleared.' });

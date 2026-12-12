@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 
 export class ReportsController {
   /**
@@ -7,7 +7,7 @@ export class ReportsController {
    */
   static async getOverview(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const range = String(req.query?.range || '30d').toLowerCase();
       const daysMap = { '7d': 7, '30d': 30, '90d': 90 };
       const days = daysMap[range] || null;
@@ -15,32 +15,32 @@ export class ReportsController {
       const dateParams = days ? [days] : [];
 
       // Feature allocation & volume counts from real DB rows
-      const [msgRows] = await pool.query(
+      const msgRows = await prisma.$queryRawUnsafe(
         `SELECT COUNT(*) as cnt, COALESCE(SUM(COALESCE(tokens_used, 0)), 0) as totalTokens FROM messages${dateClause}`,
-        dateParams
+        ...dateParams
       );
-      const [searchRows] = await pool.query(
+      const searchRows = await prisma.$queryRawUnsafe(
         `SELECT COUNT(*) as cnt FROM search_history${dateClause}`,
-        dateParams
+        ...dateParams
       );
-      const [libRows] = await pool.query(
+      const libRows = await prisma.$queryRawUnsafe(
         `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content, ''))), 0) as totalBytes FROM library_items${dateClause}`,
-        dateParams
+        ...dateParams
       );
-      const [whRows] = await pool.query(
+      const whRows = await prisma.$queryRawUnsafe(
         `SELECT COUNT(*) as cnt FROM warehouse_templates${dateClause}`,
-        dateParams
+        ...dateParams
       );
-      const [subRows] = await pool.query(
+      const subRows = await prisma.$queryRawUnsafe(
         `SELECT COUNT(*) as cnt FROM creator_submissions${dateClause ? ' WHERE submitted_at >= DATE_SUB(NOW(), INTERVAL ? DAY)' : ''}`,
-        dateParams
+        ...dateParams
       );
 
       let attachmentBytes = 0;
       try {
-        const [attRows] = await pool.query(
+        const attRows = await prisma.$queryRawUnsafe(
           `SELECT COALESCE(SUM(COALESCE(file_size, 0)), 0) as totalBytes FROM attachments${dateClause}`,
-          dateParams
+          ...dateParams
         );
         attachmentBytes = Number(attRows[0]?.totalBytes || 0);
       } catch {}
@@ -48,7 +48,7 @@ export class ReportsController {
       let dbLatencyMs = 0;
       try {
         const t0 = performance.now();
-        await pool.query('SELECT 1');
+        await prisma.$queryRawUnsafe('SELECT 1');
         dbLatencyMs = Math.max(1, Math.round(performance.now() - t0));
       } catch {}
 
@@ -123,8 +123,8 @@ export class ReportsController {
    */
   static async exportCsv(req, res) {
     try {
-      const pool = getPool();
-      const [rows] = await pool.query(`
+      const prisma = getPrisma();
+      const rows = await prisma.$queryRawUnsafe(`
         SELECT 
           u.name as user_name,
           u.email,

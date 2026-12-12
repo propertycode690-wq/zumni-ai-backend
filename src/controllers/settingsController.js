@@ -1,4 +1,4 @@
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 import crypto from 'crypto';
 import { PlatformSettingsService } from '../services/platformSettingsService.js';
 
@@ -9,10 +9,17 @@ export class SettingsController {
    */
   static async getSettings(req, res) {
     try {
-      const pool = getPool();
-      const [rows] = await pool.query(
-        'SELECT id, setting_key, setting_value, category, updated_by, updated_at FROM platform_settings'
-      );
+      const prisma = getPrisma();
+      const rows = await prisma.platform_settings.findMany({
+        select: {
+          id: true,
+          setting_key: true,
+          setting_value: true,
+          category: true,
+          updated_by: true,
+          updated_at: true
+        }
+      });
 
       const settingsMap = {};
       for (const r of rows) {
@@ -42,7 +49,7 @@ export class SettingsController {
    */
   static async updateSettings(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const updates = req.body || {};
       const actorName = req.user?.name || 'SuperAdmin';
       const actorRole = req.user?.role || 'SUPER_ADMIN';
@@ -51,27 +58,26 @@ export class SettingsController {
         const strVal = typeof val === 'object' ? JSON.stringify(val) : String(val);
         const id = 'set_' + crypto.randomBytes(6).toString('hex');
 
-        await pool.query(
-          `INSERT INTO platform_settings (id, setting_key, setting_value, updated_by)
-           VALUES (?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
-          [id, key, strVal, actorName]
-        );
+        await prisma.platform_settings.upsert({
+          where: { setting_key: key },
+          update: { setting_value: strVal, updated_by: actorName },
+          create: { id, setting_key: key, setting_value: strVal, updated_by: actorName }
+        });
       }
 
       // Log audit
       const auditId = 'audit_' + crypto.randomBytes(6).toString('hex');
-      await pool.query(
-        `INSERT INTO settings_audit_logs (id, actor, role, action, resource, ip_address, status)
-         VALUES (?, ?, ?, 'SETTINGS_BATCH_UPDATE', ?, ?, 'SUCCESS')`,
-        [
-          auditId,
-          actorName,
-          actorRole,
-          `Updated keys: ${Object.keys(updates).join(', ')}`,
-          req.ip || '127.0.0.1'
-        ]
-      );
+      await prisma.settings_audit_logs.create({
+        data: {
+          id: auditId,
+          actor: actorName,
+          role: actorRole,
+          action: 'SETTINGS_BATCH_UPDATE',
+          resource: `Updated keys: ${Object.keys(updates).join(', ')}`,
+          ip_address: req.ip || '127.0.0.1',
+          status: 'SUCCESS'
+        }
+      });
 
       PlatformSettingsService.invalidateCache();
 
@@ -91,16 +97,16 @@ export class SettingsController {
    */
   static async getSettingByKey(req, res) {
     try {
-      const pool = getPool();
+      const prisma = getPrisma();
       const { key } = req.params;
-      const [rows] = await pool.query(
-        'SELECT setting_value FROM platform_settings WHERE setting_key = ?',
-        [key]
-      );
-      if (rows.length === 0) {
+      const row = await prisma.platform_settings.findUnique({
+        where: { setting_key: key },
+        select: { setting_value: true }
+      });
+      if (!row) {
         return res.status(404).json({ success: false, error: `Setting '${key}' not found.` });
       }
-      let val = rows[0].setting_value;
+      let val = row.setting_value;
       try { val = JSON.parse(val); } catch {}
       PlatformSettingsService.invalidateCache();
 

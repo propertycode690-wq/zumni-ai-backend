@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getPool } from '../db/pool.js';
+import { getPrisma } from '../db/prisma.js';
 
 export class MessageService {
   /**
@@ -9,70 +9,74 @@ export class MessageService {
     if (!content || !content.trim()) {
       throw new Error('Message content cannot be empty');
     }
-    const pool = getPool();
+    const prisma = getPrisma();
     const messageId = id || crypto.randomUUID();
 
-    await pool.query(
-      `INSERT INTO messages (id, conversation_id, role, content, status, model)
-       VALUES (?, ?, 'user', ?, 'completed', ?)`,
-      [messageId, conversationId, content.trim(), model]
-    );
+    const created = await prisma.messages.create({
+      data: {
+        id: messageId,
+        conversation_id: conversationId,
+        role: 'user',
+        content: content.trim(),
+        status: 'completed',
+        model
+      }
+    });
 
     // Update conversation timestamp
-    await pool.query('UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?', [conversationId]);
+    await prisma.conversations.update({
+      where: { id: conversationId },
+      data: { updated_at: new Date() }
+    });
 
-    const [rows] = await pool.query('SELECT * FROM messages WHERE id = ?', [messageId]);
-    return rows[0];
+    return created;
   }
 
   /**
    * Save an assistant message.
    */
   static async saveAssistantMessage({ id, conversationId, content, status = 'completed', model = null, tokensUsed = 0 }) {
-    const pool = getPool();
+    const prisma = getPrisma();
     const messageId = id || crypto.randomUUID();
 
-    await pool.query(
-      `INSERT INTO messages (id, conversation_id, role, content, status, model, tokens_used)
-       VALUES (?, ?, 'assistant', ?, ?, ?, ?)`,
-      [messageId, conversationId, content || '', status, model, tokensUsed]
-    );
+    const created = await prisma.messages.create({
+      data: {
+        id: messageId,
+        conversation_id: conversationId,
+        role: 'assistant',
+        content: content || '',
+        status,
+        model,
+        tokens_used: tokensUsed
+      }
+    });
 
     // Update conversation timestamp
-    await pool.query('UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?', [conversationId]);
+    await prisma.conversations.update({
+      where: { id: conversationId },
+      data: { updated_at: new Date() }
+    });
 
-    const [rows] = await pool.query('SELECT * FROM messages WHERE id = ?', [messageId]);
-    return rows[0];
+    return created;
   }
 
   /**
    * Update message content and status (for streaming or failures).
    */
   static async updateMessage(id, { content, status, tokensUsed }) {
-    const pool = getPool();
-    const updates = [];
-    const params = [];
+    const prisma = getPrisma();
+    const data = {};
 
-    if (content !== undefined) {
-      updates.push('content = ?');
-      params.push(content);
-    }
-    if (status !== undefined) {
-      updates.push('status = ?');
-      params.push(status);
-    }
-    if (tokensUsed !== undefined) {
-      updates.push('tokens_used = ?');
-      params.push(tokensUsed);
-    }
+    if (content !== undefined) data.content = content;
+    if (status !== undefined) data.status = status;
+    if (tokensUsed !== undefined) data.tokens_used = tokensUsed;
 
-    if (updates.length === 0) return null;
+    if (Object.keys(data).length === 0) return null;
 
-    params.push(id);
-    await pool.query(`UPDATE messages SET ${updates.join(', ')} WHERE id = ?`, params);
-
-    const [rows] = await pool.query('SELECT * FROM messages WHERE id = ?', [id]);
-    return rows[0];
+    return prisma.messages.update({
+      where: { id },
+      data
+    });
   }
 
   /**
@@ -80,15 +84,13 @@ export class MessageService {
    * Prevents token exhaustion and strictly filters out stopped/cancelled turns.
    */
   static async buildConversationContext(conversationId, limit = 10) {
-    const pool = getPool();
-    const [rows] = await pool.query(
-      `SELECT id, role, content, status, created_at 
-       FROM messages 
-       WHERE conversation_id = ?
-       ORDER BY created_at DESC 
-       LIMIT ?`,
-      [conversationId, limit]
-    );
+    const prisma = getPrisma();
+    const rows = await prisma.messages.findMany({
+      where: { conversation_id: conversationId },
+      select: { id: true, role: true, content: true, status: true, created_at: true },
+      orderBy: { created_at: 'desc' },
+      take: limit
+    });
 
     // Return in chronological order
     if (!rows || rows.length === 0) return [];
@@ -139,15 +141,22 @@ export class MessageService {
    * List messages with pagination.
    */
   static async listMessages(conversationId, { limit = 50, offset = 0 } = {}) {
-    const pool = getPool();
-    const [rows] = await pool.query(
-      `SELECT id, conversation_id, role, content, status, model, tokens_used, created_at 
-       FROM messages 
-       WHERE conversation_id = ? 
-       ORDER BY created_at DESC 
-       LIMIT ? OFFSET ?`,
-      [conversationId, parseInt(limit, 10), parseInt(offset, 10)]
-    );
-    return rows;
+    const prisma = getPrisma();
+    return prisma.messages.findMany({
+      where: { conversation_id: conversationId },
+      select: {
+        id: true,
+        conversation_id: true,
+        role: true,
+        content: true,
+        status: true,
+        model: true,
+        tokens_used: true,
+        created_at: true
+      },
+      orderBy: { created_at: 'desc' },
+      take: parseInt(limit, 10),
+      skip: parseInt(offset, 10)
+    });
   }
 }
