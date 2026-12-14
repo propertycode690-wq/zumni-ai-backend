@@ -398,6 +398,21 @@ export class SocialController {
     }
   }
 
+  static validateFutureSchedule(scheduledDate, scheduledTime, timeZone) {
+    const utcDate = toUtcDate(scheduledDate, scheduledTime || '09:00', timeZone || 'UTC');
+    if (!(utcDate instanceof Date) || Number.isNaN(utcDate.getTime())) {
+      return { valid: false, utcDate: null, error: 'Invalid scheduled date or time.' };
+    }
+    if (utcDate.getTime() < Date.now() - 60_000) {
+      return {
+        valid: false,
+        utcDate,
+        error: 'Scheduled date and time cannot be in the past.'
+      };
+    }
+    return { valid: true, utcDate, error: null };
+  }
+
   static async createPost(req, res) {
     try {
       const pool = getPool();
@@ -441,6 +456,12 @@ export class SocialController {
       const [tzRows] = await pool.query('SELECT timezone FROM social_user_settings WHERE user_id = ?', [userId]);
       const resolvedTz = normalizeTimeZone(req.body?.timezone || tzRows[0]?.timezone || 'UTC');
       const finalSchedTime = scheduledTime || '09:00';
+      if (safeStatus === 'SCHEDULED') {
+        const schedCheck = SocialController.validateFutureSchedule(scheduledDate, finalSchedTime, resolvedTz);
+        if (!schedCheck.valid) {
+          return res.status(400).json({ success: false, error: schedCheck.error });
+        }
+      }
       const utcDate = toUtcDate(scheduledDate, finalSchedTime, resolvedTz);
       const scheduledAtUtcStr = formatUtcForMySQL(utcDate);
 
@@ -551,6 +572,13 @@ export class SocialController {
       const nextSchedTime = scheduledTime || existingPost.scheduled_time || '09:00';
       const nextTz = req.body?.timezone ? normalizeTimeZone(req.body.timezone) : (existingPost.timezone || 'UTC');
       const schedChanged = Boolean(scheduledDate || scheduledTime || req.body?.timezone);
+      const effectiveNextStatus = safeStatus || existingPost.status;
+      if (schedChanged && effectiveNextStatus === 'SCHEDULED') {
+        const schedCheck = SocialController.validateFutureSchedule(nextSchedDate, nextSchedTime, nextTz);
+        if (!schedCheck.valid) {
+          return res.status(400).json({ success: false, error: schedCheck.error });
+        }
+      }
       const nextSchedUtcStr = schedChanged ? formatUtcForMySQL(toUtcDate(nextSchedDate, nextSchedTime, nextTz)) : null;
 
       if (schedChanged || safeStatus === 'CANCELLED') {
@@ -1451,7 +1479,8 @@ export class SocialController {
   static enrichPostWithUsers(post, userMap) {
     const creatorId = post.assigned_creator_id || post.user_id;
     const creator = creatorId ? userMap.get(creatorId) : null;
-    const reviewer = post.assigned_reviewer_id ? userMap.get(post.assigned_reviewer_id) : null;
+    const reviewerId = post.reviewed_by || post.assigned_reviewer_id;
+    const reviewer = reviewerId ? userMap.get(reviewerId) : null;
     return {
       ...post,
       creator_name: creator?.name || null,
@@ -1864,12 +1893,11 @@ export class SocialController {
       }
       const post = rows[0];
 
-      const isAssignedReviewer = post.assigned_reviewer_id === actorId;
-      if (actorRole !== 'ADMIN' && !isAssignedReviewer) {
-        return res.status(403).json({ success: false, error: 'Only an assigned Reviewer or Admin can review this post.' });
-      }
-      if (actorRole !== 'ADMIN' && (post.user_id === actorId || post.assigned_creator_id === actorId)) {
-        return res.status(403).json({ success: false, error: 'Creators cannot approve or review their own posts.' });
+      if (actorRole !== 'ADMIN') {
+        return res.status(403).json({
+          success: false,
+          error: 'Only ADMIN or SUPER_ADMIN can approve, reject, or request changes.'
+        });
       }
 
       if (post.approval_status !== 'PENDING_APPROVAL') {
@@ -2355,7 +2383,11 @@ export class SocialController {
       const [cfgRows] = await pool.query('SELECT timezone FROM social_user_settings WHERE user_id = ?', [userId]);
       const resolvedTz = normalizeTimeZone(timezone || post.timezone || cfgRows[0]?.timezone || 'UTC');
       const finalTime = scheduledTime || post.scheduled_time || '09:00';
-      const utcDate = toUtcDate(scheduledDate, finalTime, resolvedTz);
+      const schedCheck = SocialController.validateFutureSchedule(scheduledDate, finalTime, resolvedTz);
+      if (!schedCheck.valid) {
+        return res.status(400).json({ success: false, error: schedCheck.error });
+      }
+      const utcDate = schedCheck.utcDate;
       const utcStr = formatUtcForMySQL(utcDate);
 
       await pool.query(

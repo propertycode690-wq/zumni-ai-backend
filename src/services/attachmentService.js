@@ -3,6 +3,16 @@ import fs from 'fs/promises';
 import { getPrisma } from '../db/prisma.js';
 
 export class AttachmentService {
+  static serializeAttachment(row, idOverride = null) {
+    if (!row) return null;
+    const attId = idOverride || row.id;
+    return {
+      ...row,
+      file_size: typeof row.file_size === 'bigint' ? row.file_size.toString() : row.file_size,
+      url: `/api/attachments/${attId}/file`
+    };
+  }
+
   /**
    * Save uploaded file record to database.
    */
@@ -32,10 +42,7 @@ export class AttachmentService {
       }
     });
 
-    return {
-      ...created,
-      url: `/api/attachments/${attId}/file`
-    };
+    return AttachmentService.serializeAttachment(created, attId);
   }
 
   /**
@@ -66,10 +73,7 @@ export class AttachmentService {
       return null;
     }
 
-    return {
-      ...row,
-      url: `/api/attachments/${id}/file`
-    };
+    return AttachmentService.serializeAttachment(row, id);
   }
 
   /**
