@@ -1,6 +1,10 @@
 import crypto from 'crypto';
 import { getPrisma } from '../db/prisma.js';
-import { encryptCredentials, CrmSyncConfigError } from '../services/crmSyncCrypto.js';
+import { encryptCredentials, decryptCredentials, CrmSyncConfigError } from '../services/crmSyncCrypto.js';
+import { CrmSyncService, CrmSyncValidationError } from '../services/crmSyncService.js';
+import { createCrmAdapter } from '../services/crmAdapters/webhookAdapter.js';
+import { CrmSyncHttpError } from '../services/crmSyncHttp.js';
+import { CrmService } from '../services/crmService.js';
 
 const ALLOWED_STATUSES = new Set(['ACTIVE', 'DISABLED']);
 const ALLOWED_ENTITY_TYPES = new Set(['CONTACT', 'DEAL']);
@@ -429,6 +433,124 @@ export const CrmSyncController = {
       return res.status(200).json({ success: true, deletedId: mappingId });
     } catch (err) {
       return res.status(500).json({ success: false, error: 'Failed to delete CRM field mapping.' });
+    }
+  },
+
+  async testConnection(req, res) {
+    try {
+      const { userId, organizationId } = getAuthContext(req);
+      if (!userId || req.user?.isGuest) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+
+      const { id } = req.params;
+      const connection = await CrmSyncService.loadAuthorizedConnection(id, { userId, organizationId });
+      const credentials = decryptCredentials(connection.encryptedCredentials);
+      const adapter = (CrmSyncService.createAdapter || createCrmAdapter)(connection, credentials);
+      const probe = await adapter.testConnection();
+
+      if (!probe.ok) {
+        return res.status(502).json({
+          success: false,
+          reachable: false,
+          status: probe.status,
+          error: `External CRM endpoint returned HTTP ${probe.status}.`
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        reachable: true,
+        status: probe.status,
+        testedAt: new Date().toISOString()
+      });
+    } catch (err) {
+      if (err instanceof CrmSyncValidationError || err instanceof CrmSyncHttpError) {
+        return res.status(err.statusCode || 400).json({ success: false, error: err.message });
+      }
+      if (err instanceof CrmSyncConfigError) {
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      return res.status(502).json({ success: false, error: err?.message || 'Failed to reach external CRM endpoint.' });
+    }
+  },
+
+  async runSync(req, res) {
+    try {
+      const { userId, organizationId } = getAuthContext(req);
+      if (!userId || req.user?.isGuest) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+
+      const { id } = req.params;
+      const batchSize = req.body?.batchSize;
+      const context = await CrmSyncService.prepareSyncContext(id, { userId, organizationId }, { batchSize });
+      const loaded = await CrmSyncService.loadAuthorizedConnection(id, { userId, organizationId });
+      const credentials = decryptCredentials(loaded.encryptedCredentials);
+      const adapter = (CrmSyncService.createAdapter || createCrmAdapter)(loaded, credentials);
+
+      const contactMappings = context.mappings.filter((m) => m.entityType === 'CONTACT');
+      const dealMappings = context.mappings.filter((m) => m.entityType === 'DEAL');
+
+      const [contactsRes, dealsRes] = await Promise.all([
+        contactMappings.length > 0
+          ? CrmService.getContacts({ userId, tenantId: req.user?.tenantId || 'global', limit: context.batchSize })
+          : Promise.resolve({ contacts: [] }),
+        dealMappings.length > 0
+          ? CrmService.getDeals({ userId, tenantId: req.user?.tenantId || 'global', limit: context.batchSize })
+          : Promise.resolve([])
+      ]);
+
+      const rawContacts = Array.isArray(contactsRes) ? contactsRes : (contactsRes?.contacts || []);
+      const rawDeals = Array.isArray(dealsRes) ? dealsRes : (dealsRes?.deals || []);
+
+      const mapRecord = (record, mappings) => {
+        const mapped = {};
+        for (const m of mappings) {
+          if (record[m.internalField] !== undefined) {
+            mapped[m.externalField] = record[m.internalField];
+          }
+        }
+        return mapped;
+      };
+
+      const mappedContacts = rawContacts.map((c) => mapRecord(c, contactMappings));
+      const mappedDeals = rawDeals.map((d) => mapRecord(d, dealMappings));
+
+      const syncRes = await adapter.syncRecords({
+        connectionId: context.connection.id,
+        syncedAt: new Date().toISOString(),
+        contacts: mappedContacts,
+        deals: mappedDeals
+      });
+
+      if (!syncRes.ok) {
+        return res.status(502).json({
+          success: false,
+          status: syncRes.status,
+          error: `External CRM sync failed with HTTP ${syncRes.status}.`
+        });
+      }
+
+      const syncedAt = new Date();
+      await CrmSyncService.markConnectionSynced(id, syncedAt);
+
+      return res.status(200).json({
+        success: true,
+        syncedAt: syncedAt.toISOString(),
+        stats: {
+          contactsSynced: mappedContacts.length,
+          dealsSynced: mappedDeals.length
+        }
+      });
+    } catch (err) {
+      if (err instanceof CrmSyncValidationError || err instanceof CrmSyncHttpError) {
+        return res.status(err.statusCode || 400).json({ success: false, error: err.message });
+      }
+      if (err instanceof CrmSyncConfigError) {
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      return res.status(502).json({ success: false, error: err?.message || 'CRM sync failed.' });
     }
   }
 };

@@ -406,6 +406,8 @@ apiRouter.get('/crm/sync/connections', requireAuth, CrmController.checkModuleEna
 apiRouter.get('/crm/sync/connections/:id', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.getConnectionById);
 apiRouter.put('/crm/sync/connections/:id', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.updateConnection);
 apiRouter.patch('/crm/sync/connections/:id/status', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.updateConnectionStatus);
+apiRouter.post('/crm/sync/connections/:id/test', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.testConnection);
+apiRouter.post('/crm/sync/connections/:id/sync', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.runSync);
 apiRouter.get('/crm/sync/connections/:id/mappings', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.listMappings);
 apiRouter.post('/crm/sync/connections/:id/mappings', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.createMapping);
 apiRouter.put('/crm/sync/connections/:id/mappings/:mappingId', requireAuth, CrmController.checkModuleEnabled, CrmSyncController.updateMapping);

@@ -1,7 +1,13 @@
 import crypto from 'crypto';
 import { getPrisma } from '../db/prisma.js';
+import { TavilyService } from './search/tavilyService.js';
+import { resolveAiProvider } from './ai/index.js';
+import { PlatformSettingsService } from './platformSettingsService.js';
 
 function getPool() {
+  if (CrmService._poolOverride) {
+    return CrmService._poolOverride;
+  }
   const prisma = getPrisma();
   return {
     async query(sql, params = []) {
@@ -694,7 +700,7 @@ export class CrmService {
          COUNT(CASE WHEN type != 'PARTNER' THEN 1 END) as totalContactsCount,
          COUNT(CASE WHEN type = 'PARTNER' THEN 1 END) as totalPartnersCount,
          COUNT(CASE WHEN type = 'LEAD' AND status = 'NEW' THEN 1 END) as newLeadsCount,
-         COALESCE(AVG(score), 50) as averageScore,
+         COALESCE(AVG(score), 0) as averageScore,
          COALESCE(SUM(estimated_value), 0) as totalLeadEstimatedValue
        FROM crm_contacts
        WHERE user_id = ?`,
@@ -720,7 +726,7 @@ export class CrmService {
       totalContactsCount: Number(cs.totalContactsCount || 0),
       totalPartnersCount: Number(cs.totalPartnersCount || 0),
       newLeadsCount: Number(cs.newLeadsCount || 0),
-      averageLeadScore: Math.round(Number(cs.averageScore || 50)),
+      averageLeadScore: Math.round(Number(cs.averageScore ?? 0)),
       totalLeadEstimatedValue: Number(cs.totalLeadEstimatedValue || 0),
       stageDistribution: stageMap
     };
@@ -959,7 +965,44 @@ export class CrmService {
     params.push(Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200), Math.max(parseInt(offset, 10) || 0, 0));
 
     const [rows] = await pool.query(query, params);
-    return rows.map(r => this._formatProject(r));
+    const projects = rows.map(r => ({ ...this._formatProject(r), tasks: [] }));
+
+    if (projects.length > 0) {
+      const projectIds = projects.map(p => p.id);
+      const placeholders = projectIds.map(() => '?').join(', ');
+      let taskQuery = `
+        SELECT * FROM crm_tasks
+        WHERE user_id = ? AND related_type = 'PROJECT' AND related_id IN (${placeholders})
+      `;
+      const taskParams = [userId, ...projectIds];
+      if (tenantId && tenantId !== 'global') {
+        taskQuery += ' AND tenant_id = ?';
+        taskParams.push(tenantId);
+      }
+      taskQuery += ' ORDER BY created_at ASC';
+
+      const [taskRows] = await pool.query(taskQuery, taskParams);
+      const tasksByProject = new Map();
+      for (const tr of (taskRows || [])) {
+        const formattedTask = this._formatTask(tr);
+        if (!formattedTask?.relatedId) continue;
+        if (!tasksByProject.has(formattedTask.relatedId)) {
+          tasksByProject.set(formattedTask.relatedId, []);
+        }
+        tasksByProject.get(formattedTask.relatedId).push(formattedTask);
+      }
+
+      for (const proj of projects) {
+        const linked = tasksByProject.get(proj.id) || [];
+        proj.tasks = linked;
+        if (proj.tasksCount === 0 && linked.length > 0) {
+          proj.tasksCount = linked.length;
+          proj.completedTasksCount = linked.filter(t => t.status === 'COMPLETED').length;
+        }
+      }
+    }
+
+    return projects;
   }
 
   /**
@@ -1715,66 +1758,153 @@ export class CrmService {
       };
     }
 
-    // 4. PROSPECT RESEARCH & LEAD SOURCING
+    // 4. PROSPECT RESEARCH & LEAD SOURCING (Real DB + Tavily + AI Provider, Zero Synthetic Fallbacks)
     if (cleanAction === 'PROSPECT_RESEARCH') {
-      const targetQuery = String(query || '').trim() || 'Enterprise Prospect';
+      const targetQuery = String(query || '').trim();
+      const companyName = targetQuery.replace(/^(research|find|prospect|company|lead)\s+/i, '').trim();
 
-      // Parse company or prospect name
-      let companyName = targetQuery.replace(/^(research|find|prospect|company|lead)\s+/i, '').trim();
-      if (!companyName) companyName = 'Acme Innovations';
+      if (!companyName) {
+        return {
+          action: 'PROSPECT_RESEARCH',
+          response: 'Please enter a company or prospect name to research.',
+          structuredProspect: null,
+          data: { company: '', matches: [] }
+        };
+      }
 
-      // Generate structured intelligence brief
-      const detectedIndustry = /tech|cloud|software|saas|ai/i.test(companyName) ? 'Software & Cloud Technology'
-        : /health|med|bio/i.test(companyName) ? 'Healthcare & Medical Devices'
-        : /finance|bank|invest/i.test(companyName) ? 'Financial Services & Fintech'
-        : 'Enterprise Commerce & Services';
+      const likePattern = `%${companyName}%`;
+      const [dbContacts] = await pool.query(
+        `SELECT * FROM crm_contacts
+         WHERE user_id = ?
+           AND (LOWER(COALESCE(company, '')) LIKE LOWER(?)
+             OR LOWER(CONCAT(COALESCE(first_name, ''), ' ', COALESCE(last_name, ''))) LIKE LOWER(?)
+             OR LOWER(COALESCE(email, '')) LIKE LOWER(?))
+         ORDER BY updated_at DESC
+         LIMIT 5`,
+        [userId, likePattern, likePattern, likePattern]
+      );
+      const [dbDeals] = await pool.query(
+        `SELECT * FROM crm_deals
+         WHERE user_id = ? AND LOWER(COALESCE(title, '')) LIKE LOWER(?)
+         ORDER BY updated_at DESC
+         LIMIT 5`,
+        [userId, likePattern]
+      );
 
-      const estimatedValue = /inc|corp|enterpr/i.test(companyName) ? 75000 : 35000;
-      const cleanEmailDomain = companyName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'company';
+      let tavilyResult = null;
+      if (TavilyService.isAvailable()) {
+        try {
+          tavilyResult = await TavilyService.search(`${companyName} company official website overview`, { maxResults: 3 });
+        } catch {
+          tavilyResult = null;
+        }
+      }
 
-      const structuredProspect = {
-        firstName: 'Alex',
-        lastName: 'Morgan',
-        company: companyName,
-        email: `contact@${cleanEmailDomain}.com`,
-        phone: '+1 (555) 234-8901',
-        role: 'Director of Business Systems',
-        type: 'LEAD',
-        leadScore: 82,
-        estimatedValue,
-        notes: `AI Grounded Prospect Brief: ${companyName} operates in ${detectedIndustry}. High fit for Zunme AI workflow automation and CRM integrations.`
-      };
+      const matchedContacts = (dbContacts || []).map(this._formatContact);
+      const matchedDeals = (dbDeals || []).map(this._formatDeal);
+      const webSnippets = Array.isArray(tavilyResult?.results) ? tavilyResult.results : [];
 
-      const markdown = [
-        `### 🔍 AI Prospect Intelligence: ${companyName}`,
-        `- **Target Company:** ${companyName}`,
-        `- **Industry Sector:** ${detectedIndustry}`,
-        `- **Estimated Commercial Opportunity:** $${estimatedValue.toLocaleString()} USD`,
-        `- **Recommended Contact:** ${structuredProspect.firstName} ${structuredProspect.lastName} (*${structuredProspect.role}*)`,
-        `- **Verified Channel:** \`${structuredProspect.email}\` | ${structuredProspect.phone}`,
-        `- **Readiness Score:** **82 / 100** (High Buying Intent)`,
-        '',
-        `#### 💡 Strategic Fit & Angle of Engagement:`,
-        `1. **Identified Pain Point:** Scaling customer relationship workflows and consolidating disparate communication tools.`,
-        `2. **Value Proposition:** Zunme CRM nErgy unified communication history, automated task reminders, and AI copilot qualification.`,
-        `3. **Recommended Outreach:** Introduce executive brief showing 40% reduction in sales response latency.`,
-        '',
-        `*Click **"Save to CRM Contacts"** below to persist this prospect directly to your authorized CRM contacts database.*`
-      ].join('\n');
+      let aiBrief = '';
+      let aiError = null;
+      try {
+        const settings = await PlatformSettingsService.getSettings().catch(() => ({}));
+        const effectiveModel = settings?.default_model || undefined;
+        const provider = (this._resolveAiProvider || resolveAiProvider)(effectiveModel);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const contextLines = [
+            `Target Query: ${companyName}`,
+            `Existing CRM Contacts (${matchedContacts.length}): ${matchedContacts.length > 0 ? JSON.stringify(matchedContacts.map(c => ({ name: c.name, company: c.company, email: c.email, phone: c.phone, jobTitle: c.jobTitle, type: c.type, status: c.status, score: c.score, estimatedValue: c.estimatedValue }))) : 'None'}`,
+            `Existing CRM Deals (${matchedDeals.length}): ${matchedDeals.length > 0 ? JSON.stringify(matchedDeals.map(d => ({ title: d.title, stage: d.stage, value: d.value }))) : 'None'}`,
+            `Live Web Search Results (${webSnippets.length}): ${webSnippets.length > 0 ? JSON.stringify(webSnippets.map(r => ({ title: r.title, url: r.url, snippet: r.content }))) : 'Unavailable / Not configured'}`
+          ].join('\n');
+
+          const aiRes = await provider.generateResponse({
+            model: effectiveModel,
+            stream: false,
+            temperature: 0.2,
+            maxTokens: 500,
+            signal: controller.signal,
+            messages: [
+              {
+                role: 'system',
+                content: 'You are Bestie AI CRM Prospect Researcher. Summarize ONLY verified facts from the provided CRM records and live web search results. NEVER invent fake contact names, email addresses, phone numbers, or deal values. If external web search is unavailable and no CRM records match, state clearly what is missing.'
+              },
+              {
+                role: 'user',
+                content: contextLines
+              }
+            ]
+          });
+          aiBrief = (typeof aiRes === 'string' ? aiRes : aiRes?.content || '').trim();
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        aiError = err?.message || 'AI provider unavailable';
+      }
+
+      const primaryMatch = matchedContacts[0] || null;
+      const structuredProspect = primaryMatch
+        ? {
+            firstName: primaryMatch.firstName,
+            lastName: primaryMatch.lastName,
+            company: primaryMatch.company || companyName,
+            email: primaryMatch.email,
+            phone: primaryMatch.phone || undefined,
+            role: primaryMatch.jobTitle || undefined,
+            jobTitle: primaryMatch.jobTitle || undefined,
+            type: primaryMatch.type || 'LEAD',
+            score: primaryMatch.score,
+            leadScore: primaryMatch.score,
+            estimatedValue: primaryMatch.estimatedValue || 0,
+            notes: primaryMatch.notes || ''
+          }
+        : null;
+
+      let responseMarkdown = aiBrief;
+      if (!responseMarkdown) {
+        if (matchedContacts.length > 0 || matchedDeals.length > 0) {
+          responseMarkdown = [
+            `### 🔍 CRM Records Found for "${companyName}"`,
+            ...matchedContacts.map(c => `- **${c.name}** (${c.company || 'N/A'}) — ${c.email}${c.phone ? ` | ${c.phone}` : ''} [Score: ${c.score}]`),
+            ...matchedDeals.map(d => `- Deal: **${d.title}** ($${Number(d.value || 0).toLocaleString()} — ${d.stage})`),
+            webSnippets.length > 0
+              ? `\n#### 🌐 Web Sources:\n${webSnippets.map(s => `- [${s.title}](${s.url})`).join('\n')}`
+              : `\n*Note: Live AI synthesis unavailable (${aiError || 'provider offline'}). Showing verified CRM database records only.*`
+          ].join('\n');
+        } else if (webSnippets.length > 0) {
+          responseMarkdown = [
+            `### 🌐 Live Web Results for "${companyName}"`,
+            ...webSnippets.map(s => `- **${s.title}** (${s.url})\n  ${s.content}`),
+            `\n*No matching contacts found in your CRM database yet.*`
+          ].join('\n');
+        } else {
+          responseMarkdown = [
+            `### 🔍 Prospect Research: ${companyName}`,
+            `No existing CRM contacts or deals matched **"${companyName}"**, and live external research could not be completed because ${!TavilyService.isAvailable() ? 'Tavily Web Search is not enabled/configured' : 'no web results were returned'}${aiError ? ` and the configured AI provider is unreachable (${aiError})` : ''}.`,
+            '',
+            `Use **Capture Contact** or **Import CSV** above to add verified prospect details to your CRM database.`
+          ].join('\n');
+        }
+      }
 
       return {
         action: 'PROSPECT_RESEARCH',
-        response: markdown,
+        response: responseMarkdown,
         structuredProspect,
         data: {
           company: companyName,
-          industry: detectedIndustry,
+          matchedContactsCount: matchedContacts.length,
+          matchedDealsCount: matchedDeals.length,
+          webSources: webSnippets.map(s => ({ title: s.title, url: s.url })),
           structuredProspect
         }
       };
     }
 
-    // 5. GENERAL CRM COPILOT CONVERSATION
+    // 5. GENERAL CRM COPILOT CONVERSATION (Real DB Grounded + AI Provider)
     const [metrics, deals, contactsData, overdueTasks] = await Promise.all([
       this.getMetrics({ userId, tenantId }),
       this.getDeals({ userId, tenantId, limit: 5 }),
@@ -1788,15 +1918,55 @@ export class CrmService {
 
     const overdueCount = Number(overdueTasks[0][0]?.count || 0);
 
-    const markdown = [
+    let aiChatReply = '';
+    let aiChatError = null;
+    if (query && String(query).trim()) {
+      try {
+        const settings = await PlatformSettingsService.getSettings().catch(() => ({}));
+        const effectiveModel = settings?.default_model || undefined;
+        const provider = (this._resolveAiProvider || resolveAiProvider)(effectiveModel);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const crmContext = JSON.stringify({
+            metrics,
+            overdueTasksCount: overdueCount,
+            recentDeals: deals.slice(0, 5).map(d => ({ title: d.title, value: d.value, stage: d.stage, contactName: d.contactName })),
+            recentContacts: contacts.slice(0, 5).map(c => ({ name: c.name, company: c.company, type: c.type, status: c.status, score: c.score }))
+          });
+          const aiRes = await provider.generateResponse({
+            model: effectiveModel,
+            stream: false,
+            temperature: 0.3,
+            maxTokens: 500,
+            signal: controller.signal,
+            messages: [
+              {
+                role: 'system',
+                content: `You are Bestie AI CRM Copilot. Answer the user's question using ONLY the verified CRM database context below. Do not invent records.\n\nCRM Context:\n${crmContext}`
+              },
+              {
+                role: 'user',
+                content: String(query).trim()
+              }
+            ]
+          });
+          aiChatReply = (typeof aiRes === 'string' ? aiRes : aiRes?.content || '').trim();
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        aiChatError = err?.message || 'AI provider unavailable';
+      }
+    }
+
+    const markdown = aiChatReply || [
       `### 🤖 Bestie AI CRM Copilot`,
-      `Here is your real-time operational CRM status:`,
+      `Real-time CRM database summary:`,
       `- **Pipeline Health:** $${metrics.totalPipelineValue.toLocaleString()} USD across ${metrics.activeDealsCount} active deals.`,
       `- **Contacts & Partners:** ${metrics.totalContactsCount} total contacts (${metrics.newLeadsCount} active leads, ${metrics.totalPartnersCount} partners).`,
       `- **Operational Tasks:** ${overdueCount > 0 ? `⚠️ **${overdueCount} overdue tasks** need attention.` : `✅ All task deadlines are on schedule.`}`,
-      '',
-      query ? `**Regarding your inquiry:** *"${query}"*` : '',
-      `You can ask me to evaluate your sales pipeline, run a BANT lead qualification analysis, audit overdue tasks, or research target companies. How would you like to proceed?`
+      aiChatError ? `\n*Note: Live AI response unavailable (${aiChatError}). Showing verified database metrics.*` : ''
     ].filter(Boolean).join('\n');
 
     return {

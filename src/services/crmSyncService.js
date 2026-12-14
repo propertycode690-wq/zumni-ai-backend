@@ -117,5 +117,17 @@ export const CrmSyncService = {
       mappings,
       batchSize: validatedBatchSize
     };
+  },
+
+  async markConnectionSynced(id, syncedAt) {
+    const prisma = getPrisma();
+    return prisma.crm_sync_connections.update({
+      where: { id },
+      data: { last_sync_at: syncedAt }
+    });
+  },
+
+  createAdapter(connection, credentials, httpOptions) {
+    return createCrmAdapter(connection, credentials, httpOptions);
   }
 };
