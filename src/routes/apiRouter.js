@@ -329,6 +329,7 @@ apiRouter.post('/designs/:designId/duplicate', requireAuth, DesignController.dup
 apiRouter.delete('/designs/:designId', requireAuth, DesignController.deleteDesign);
 
 // 10. Ads Manager
+apiRouter.get('/ads/overview', requireAuth, AdsController.getOverview);
 apiRouter.get('/ads/campaigns', requireAuth, AdsController.listCampaigns);
 apiRouter.post('/ads/campaigns', requireAuth, AdsController.createCampaign);
 apiRouter.get('/ads/campaigns/:id', requireAuth, AdsController.getCampaign);
