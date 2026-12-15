@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { getPool } from '../../db/pool.js';
 import { encryptToken, decryptToken } from './tokenCrypto.js';
+import { META_GRAPH_VERSION } from './metaAccountService.js';
 
 export const SUPPORTED_OAUTH_PLATFORMS = [
   'instagram',
@@ -42,9 +43,9 @@ export function getPlatformOAuthConfig(platform) {
         clientId: process.env.FACEBOOK_CLIENT_ID || process.env.META_APP_ID || '',
         clientSecret: process.env.FACEBOOK_CLIENT_SECRET || process.env.META_APP_SECRET || '',
         requiredEnvVars: ['FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET'],
-        authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
-        tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
-        scopes: ['public_profile', 'pages_show_list', 'pages_read_engagement', 'pages_manage_posts'],
+        authUrl: `https://www.facebook.com/${META_GRAPH_VERSION}/dialog/oauth`,
+        tokenUrl: `https://graph.facebook.com/${META_GRAPH_VERSION}/oauth/access_token`,
+        scopes: ['public_profile', 'pages_show_list', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_posts'],
         scopeSeparator: ',',
         usePkce: false,
         supportsRefresh: false,
@@ -236,7 +237,7 @@ export async function exchangeCodeForTokens(cfg, code, codeVerifier) {
 export async function fetchPlatformProfile(cfg, accessToken) {
   switch (cfg.platform) {
     case 'instagram': {
-      const res = await fetch(`https://graph.instagram.com/v21.0/me?fields=user_id,username,name,profile_picture_url&access_token=${encodeURIComponent(accessToken)}`);
+      const res = await fetch(`https://graph.instagram.com/${META_GRAPH_VERSION}/me?fields=user_id,username,name,profile_picture_url&access_token=${encodeURIComponent(accessToken)}`);
       const d = await res.json();
       if (!res.ok || d.error) throw new Error(d.error?.message || 'Failed to fetch Instagram profile');
       return {
@@ -248,7 +249,7 @@ export async function fetchPlatformProfile(cfg, accessToken) {
       };
     }
     case 'facebook': {
-      const res = await fetch(`https://graph.facebook.com/v21.0/me?fields=id,name,picture{url}&access_token=${encodeURIComponent(accessToken)}`);
+      const res = await fetch(`https://graph.facebook.com/${META_GRAPH_VERSION}/me?fields=id,name,picture{url}&access_token=${encodeURIComponent(accessToken)}`);
       const d = await res.json();
       if (!res.ok || d.error) throw new Error(d.error?.message || 'Failed to fetch Facebook profile');
       return {
@@ -403,7 +404,7 @@ export async function revokePlatformToken(accountRow) {
       return { revoked: true };
     }
     if (cfg.platform === 'facebook') {
-      await fetch(`https://graph.facebook.com/v21.0/me/permissions?access_token=${encodeURIComponent(token)}`, { method: 'DELETE' });
+      await fetch(`https://graph.facebook.com/${META_GRAPH_VERSION}/me/permissions?access_token=${encodeURIComponent(token)}`, { method: 'DELETE' });
       return { revoked: true };
     }
     if (cfg.platform === 'tiktok') {

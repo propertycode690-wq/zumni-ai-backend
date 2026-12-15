@@ -27,6 +27,8 @@ import { ReportsController } from '../controllers/reportsController.js';
 import { SeoController } from '../controllers/seoController.js';
 import { AdsController } from '../controllers/adsController.js';
 import { SocialController } from '../controllers/socialController.js';
+import { SocialPublishController } from '../controllers/socialPublishController.js';
+import { PublicMediaController } from '../controllers/publicMediaController.js';
 import { StoreController } from '../controllers/storeController.js';
 import { MerchantController } from '../controllers/merchantController.js';
 import { MailController } from '../controllers/mailController.js';
@@ -63,6 +65,9 @@ apiRouter.post('/auth/persona-login', AuthController.personaLogin);
 
 // Public Social OAuth Callback (authenticated via single-use CSRF state in MySQL)
 apiRouter.get('/social/oauth/:platform/callback', SocialController.handleOAuthCallback);
+// Signed, expiring, allow-listed media for Meta to fetch during publishing (no login possible; access is the signed token)
+apiRouter.get('/public/media/:token/:filename', PublicMediaController.serve);
+apiRouter.get('/public/media/:token', PublicMediaController.serve);
 
 // Authenticated Routes
 apiRouter.use(authMiddleware);
@@ -344,6 +349,8 @@ apiRouter.post('/social/accounts/connect', requireAuth, SocialController.connect
 apiRouter.patch('/social/accounts/:id', requireAuth, SocialController.updateAccount);
 apiRouter.post('/social/accounts/:id/refresh', requireAuth, SocialController.refreshAccountToken);
 apiRouter.delete('/social/accounts/:id', requireAuth, SocialController.disconnectAccount);
+apiRouter.delete('/social/accounts/:id/connection', requireAuth, SocialController.disconnectConnection);
+apiRouter.post('/social/accounts/:id/check-readiness', requireAuth, SocialController.checkReadiness);
 apiRouter.get('/social/posts', requireAuth, SocialController.listPosts);
 apiRouter.post('/social/posts', requireAuth, SocialController.createPost);
 apiRouter.patch('/social/posts/:id', requireAuth, SocialController.updatePost);
@@ -367,6 +374,10 @@ apiRouter.get('/social/settings/automation', requireAuth, SocialController.getAu
 apiRouter.put('/social/settings/automation', requireAuth, SocialController.updateAutomationSettings);
 apiRouter.get('/social/automation/overview', requireAuth, SocialController.getAutomationOverview);
 apiRouter.post('/social/automation/run-check', requireAuth, SocialController.triggerAutomationCheck);
+apiRouter.post('/social/posts/:id/publish', requireAuth, SocialPublishController.publish);
+apiRouter.post('/social/posts/:id/publications/refresh', requireAuth, SocialPublishController.refresh);
+apiRouter.get('/social/posts/:id/publications', requireAuth, SocialPublishController.list);
+apiRouter.get('/social/publications/:publicationId', requireAuth, SocialPublishController.getOne);
 apiRouter.post('/social/posts/:id/reschedule', requireAuth, SocialController.reschedulePost);
 apiRouter.post('/social/posts/:id/cancel', requireAuth, SocialController.cancelScheduledPost);
 apiRouter.post('/social/ai/generate', requireAuth, SocialController.generateAiContent);

@@ -1,13 +1,24 @@
 import crypto from 'crypto';
 import os from 'os';
 import { getPool } from '../../db/pool.js';
+import { refreshDueInstagramTokens } from './metaAccountService.js';
+import { runAutoPublishPass } from './socialAutoPublisher.js';
+import { isAutoPublishEnabled, getPublishingSchemaCapability } from './socialPublisherService.js';
 
 const INSTANCE_ID = `${os.hostname()}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
 const LOCK_NAME = 'social_reminder_worker';
+const IG_REFRESH_LOCK_NAME = 'social_instagram_token_refresh';
+const AUTO_PUBLISH_LOCK_NAME = 'social_auto_publisher';
+let autoPublishTimer = null;
+let autoPublishStartup = null;
+let isAutoPublishRunning = false;
 
 let schedulerTimer = null;
 let startupTimeout = null;
 let isTickRunning = false;
+let igRefreshTimer = null;
+let igRefreshStartup = null;
+let isIgRefreshRunning = false;
 
 /**
  * Validate an IANA timezone string, falling back to 'UTC'.
@@ -122,33 +133,33 @@ export function formatDateInTimeZone(utcDate, timeZone = 'UTC') {
   return { dateStr, timeStr };
 }
 
-async function acquireSchedulerLock(pool, ttlSeconds = 55) {
-  const nowStr = formatUtcForMySQL(new Date());
-  const untilStr = formatUtcForMySQL(new Date(Date.now() + ttlSeconds * 1000));
+export async function acquireSchedulerLock(pool, ttlSeconds = 55, lockName = LOCK_NAME, instanceId = INSTANCE_ID, nowMs = Date.now()) {
+  const nowStr = formatUtcForMySQL(new Date(nowMs));
+  const untilStr = formatUtcForMySQL(new Date(nowMs + ttlSeconds * 1000));
 
   await pool.query(
     `INSERT IGNORE INTO social_scheduler_locks (lock_name, locked_by, locked_until)
      VALUES (?, ?, ?)`,
-    [LOCK_NAME, INSTANCE_ID, untilStr]
+    [lockName, instanceId, untilStr]
   );
 
   const [res] = await pool.query(
     `UPDATE social_scheduler_locks
      SET locked_by = ?, locked_until = ?
      WHERE lock_name = ? AND (locked_until <= ? OR locked_by = ?)`,
-    [INSTANCE_ID, untilStr, LOCK_NAME, nowStr, INSTANCE_ID]
+    [instanceId, untilStr, lockName, nowStr, instanceId]
   );
 
   return res.affectedRows > 0;
 }
 
-async function releaseSchedulerLock(pool, resultSummary) {
-  const nowStr = formatUtcForMySQL(new Date());
+export async function releaseSchedulerLock(pool, resultSummary, lockName = LOCK_NAME, instanceId = INSTANCE_ID, nowMs = Date.now()) {
+  const nowStr = formatUtcForMySQL(new Date(nowMs));
   await pool.query(
     `UPDATE social_scheduler_locks
      SET locked_until = ?, last_run_at = ?, last_result_json = ?
      WHERE lock_name = ? AND locked_by = ?`,
-    [nowStr, nowStr, JSON.stringify(resultSummary), LOCK_NAME, INSTANCE_ID]
+    [nowStr, nowStr, JSON.stringify(resultSummary), lockName, instanceId]
   );
 }
 
@@ -156,6 +167,38 @@ async function releaseSchedulerLock(pool, resultSummary) {
  * Idempotently record a reminder in social_reminders and create a corresponding
  * in-app notification in social_notifications (only once per unique key).
  */
+/**
+ * Posts that the automatic publisher will handle (auto-publishing on, approved, stored targets). Reminders for these must not
+ * tell the user to publish manually. Empty before the publishing migration exists or when auto-publishing is off.
+ */
+export async function loadAutoManagedPostIds(pool) {
+  if (!isAutoPublishEnabled()) return new Set();
+  try {
+    const cap = await getPublishingSchemaCapability(pool);
+    if (!cap.publications || !cap.postColumns) return new Set();
+    const [rows] = await pool.query(
+      `SELECT id FROM social_posts WHERE UPPER(status) IN ('SCHEDULED','PUBLISHING','PARTIAL') AND approval_status = 'APPROVED'
+       AND cancelled_at IS NULL AND target_accounts_json IS NOT NULL`
+    );
+    return new Set(rows.map((r) => r.id));
+  } catch {
+    return new Set();
+  }
+}
+
+/** Reminder wording. `auto` = the post is published automatically, so no manual-publishing instructions. */
+export function reminderCopy(kind, { auto, title, dateStr, timeStr, tz }) {
+  const when = `${dateStr} ${timeStr} ${tz}`;
+  if (auto) {
+    if (kind === 'REMINDER_24H') return { title: '24-Hour Post Reminder', message: `"${title}" is scheduled for ${dateStr} at ${timeStr} (${tz}) and will be published automatically to its selected accounts.` };
+    if (kind === 'DUE_TIME') return { title: 'Post Publishing Automatically', message: `"${title}" has reached its scheduled time (${when}) and is being published automatically. Check its status in the Social Scheduler.` };
+    if (kind === 'OVERDUE') return { title: 'Scheduled Post Needs Attention', message: `"${title}" is past its scheduled time (${when}) and is not published yet. Automatic publishing may be retrying; open the post to see each account's status or retry.` };
+  }
+  if (kind === 'REMINDER_24H') return { title: '24-Hour Post Reminder', message: `"${title}" is scheduled for ${dateStr} at ${timeStr} (${tz}). Prepare for manual publishing.` };
+  if (kind === 'DUE_TIME') return { title: 'Post Due for Manual Publishing', message: `"${title}" has reached its scheduled time (${when}). Please publish manually on your linked channel.` };
+  return { title: 'Overdue Scheduled Post', message: `"${title}" is past its scheduled time (${when}) and still awaiting manual publishing.` };
+}
+
 async function tryInsertReminderAndNotify(pool, {
   postId,
   userId,
@@ -239,6 +282,7 @@ export async function runSchedulerTick({ nowUtc = new Date(), bypassLock = false
          AND scheduled_at_utc IS NOT NULL`
     );
 
+    const autoManaged = await loadAutoManagedPostIds(pool);
     const nowMs = nowUtc.getTime();
     const ONE_HOUR_MS = 60 * 60 * 1000;
     const TWENTY_FOUR_HOURS_MS = 24 * ONE_HOUR_MS;
@@ -268,8 +312,7 @@ export async function runSchedulerTick({ nowUtc = new Date(), bypassLock = false
           reminderType: 'REMINDER_24H',
           scheduledForUtcStr,
           notifType: 'SCHEDULE_REMINDER_24H',
-          title: '24-Hour Post Reminder',
-          message: `"${post.title}" is scheduled for ${localDisplay.dateStr} at ${localDisplay.timeStr} (${userTz}). Prepare for manual publishing.`
+          ...reminderCopy('REMINDER_24H', { auto: autoManaged.has(post.id), title: post.title, dateStr: localDisplay.dateStr, timeStr: localDisplay.timeStr, tz: userTz })
         });
         if (created) {
           summary.remindersCreated += 1;
@@ -296,8 +339,7 @@ export async function runSchedulerTick({ nowUtc = new Date(), bypassLock = false
           reminderType: 'DUE_TIME',
           scheduledForUtcStr,
           notifType: 'SCHEDULE_DUE_MANUAL',
-          title: 'Post Due for Manual Publishing',
-          message: `"${post.title}" has reached its scheduled time (${localDisplay.dateStr} ${localDisplay.timeStr} ${userTz}). Please publish manually on your linked channel.`
+          ...reminderCopy('DUE_TIME', { auto: autoManaged.has(post.id), title: post.title, dateStr: localDisplay.dateStr, timeStr: localDisplay.timeStr, tz: userTz })
         });
         if (created) {
           summary.remindersCreated += 1;
@@ -310,8 +352,7 @@ export async function runSchedulerTick({ nowUtc = new Date(), bypassLock = false
           reminderType: 'OVERDUE',
           scheduledForUtcStr,
           notifType: 'SCHEDULE_OVERDUE',
-          title: 'Overdue Scheduled Post',
-          message: `"${post.title}" is past its scheduled time (${localDisplay.dateStr} ${localDisplay.timeStr} ${userTz}) and still awaiting manual publishing.`
+          ...reminderCopy('OVERDUE', { auto: autoManaged.has(post.id), title: post.title, dateStr: localDisplay.dateStr, timeStr: localDisplay.timeStr, tz: userTz })
         });
         if (created) {
           summary.remindersCreated += 1;
@@ -373,6 +414,60 @@ export async function runSchedulerTick({ nowUtc = new Date(), bypassLock = false
 }
 
 /**
+ * Refresh Instagram long-lived tokens nearing expiry. Fully separate from reminders
+ * (and from future publishing): own lock, own timer, never touches posts.
+ */
+export async function runInstagramTokenRefreshTick({ now = new Date(), bypassLock = false } = {}) {
+  if (isIgRefreshRunning) return { skipped: true, reason: 'previous_tick_running' };
+  isIgRefreshRunning = true;
+  const pool = getPool();
+  let locked = false;
+  try {
+    if (!bypassLock) {
+      locked = await acquireSchedulerLock(pool, 300, IG_REFRESH_LOCK_NAME);
+      if (!locked) return { skipped: true, reason: 'locked_by_another_instance' };
+    }
+    const summary = await refreshDueInstagramTokens({ pool, now });
+    if (locked) await releaseSchedulerLock(pool, summary, IG_REFRESH_LOCK_NAME);
+    return summary;
+  } catch (err) {
+    console.error('[SocialScheduler] Instagram token refresh tick error:', err.code || err.message);
+    if (locked) {
+      try { await releaseSchedulerLock(pool, { error: 'tick_failed' }, IG_REFRESH_LOCK_NAME); } catch {}
+    }
+    return { error: true };
+  } finally {
+    isIgRefreshRunning = false;
+  }
+}
+
+/**
+ * Automatic publishing tick (Phase 3). Own DB lock, so only one instance scans at a time; the per-publication atomic
+ * claim in publishPost is the second, independent guard against duplicates. Opt-in via SOCIAL_AUTO_PUBLISH_ENABLED=true.
+ */
+export async function runAutoPublishTick({ now = new Date(), pool = getPool(), instanceId = INSTANCE_ID, pass = runAutoPublishPass, deps = {}, force = false } = {}) {
+  if (!force && !isAutoPublishEnabled()) return { skipped: true, reason: 'disabled' };
+  if (isAutoPublishRunning) return { skipped: true, reason: 'previous_tick_running' };
+  isAutoPublishRunning = true;
+  let locked = false;
+  try {
+    locked = await acquireSchedulerLock(pool, 150, AUTO_PUBLISH_LOCK_NAME, instanceId, now.getTime());
+    if (!locked) return { skipped: true, reason: 'locked_by_another_instance' };
+    const summary = await pass({ pool, now, deps });
+    await releaseSchedulerLock(pool, { ...summary, ranAtUtc: now.toISOString() }, AUTO_PUBLISH_LOCK_NAME, instanceId, now.getTime());
+    return summary;
+  } catch (err) {
+    console.error('[SocialScheduler] Auto-publish tick error:', err?.code || 'tick_failed');
+    if (locked) {
+      try { await releaseSchedulerLock(pool, { error: 'tick_failed' }, AUTO_PUBLISH_LOCK_NAME, instanceId, now.getTime()); } catch {}
+    }
+    return { error: true };
+  } finally {
+    isAutoPublishRunning = false;
+  }
+}
+
+/**
  * Start the background Node.js scheduler on server boot.
  */
 export function startSocialScheduler() {
@@ -387,12 +482,31 @@ export function startSocialScheduler() {
   schedulerTimer = setInterval(() => {
     runSchedulerTick().catch((err) => console.error('[SocialScheduler] Interval tick failed:', err.message));
   }, intervalMs);
+
+  // Instagram token refresh (default every 6h; separate from reminders)
+  const igIntervalMs = Math.max(60000, Number(process.env.SOCIAL_IG_REFRESH_INTERVAL_MS || 6 * 60 * 60 * 1000));
+  igRefreshStartup = setTimeout(() => { runInstagramTokenRefreshTick(); }, 30000);
+  igRefreshTimer = setInterval(() => { runInstagramTokenRefreshTick(); }, igIntervalMs);
+
+  // Automatic publishing: OFF unless SOCIAL_AUTO_PUBLISH_ENABLED=true
+  if (isAutoPublishEnabled()) {
+    const pubMs = Math.max(15000, Number(process.env.SOCIAL_AUTO_PUBLISH_INTERVAL_MS || 30000));
+    console.log(`[SocialScheduler] Auto-publishing ENABLED (interval=${pubMs}ms)`);
+    autoPublishStartup = setTimeout(() => { runAutoPublishTick(); }, 8000);
+    autoPublishTimer = setInterval(() => { runAutoPublishTick(); }, pubMs);
+  } else {
+    console.log('[SocialScheduler] Auto-publishing is disabled (set SOCIAL_AUTO_PUBLISH_ENABLED=true to enable).');
+  }
 }
 
 /**
  * Gracefully stop the background scheduler on server shutdown.
  */
 export function stopSocialScheduler() {
+  if (autoPublishStartup) { clearTimeout(autoPublishStartup); autoPublishStartup = null; }
+  if (autoPublishTimer) { clearInterval(autoPublishTimer); autoPublishTimer = null; }
+  if (igRefreshStartup) { clearTimeout(igRefreshStartup); igRefreshStartup = null; }
+  if (igRefreshTimer) { clearInterval(igRefreshTimer); igRefreshTimer = null; }
   if (startupTimeout) {
     clearTimeout(startupTimeout);
     startupTimeout = null;

@@ -3,6 +3,16 @@ import { config } from '../config/index.js';
 import { AttachmentService } from '../services/attachmentService.js';
 import { encryptToken } from '../services/social/tokenCrypto.js';
 import {
+  ACCOUNT_TYPES,
+  MetaOAuthError,
+  connectFacebook,
+  connectInstagram,
+  refreshInstagramAccount,
+  checkAccountReadiness,
+  disconnectFacebookAccount,
+  isReconnectRequired
+} from '../services/social/metaAccountService.js';
+import {
   SUPPORTED_OAUTH_PLATFORMS,
   getPlatformOAuthConfig,
   isPlatformConfigured,
@@ -28,11 +38,75 @@ import {
   runSchedulerTick
 } from '../services/social/socialSchedulerService.js';
 import crypto from 'crypto';
+import { getPublishingSchemaCapability, resetPublicationsAfterEdit } from '../services/social/socialPublisherService.js';
+
+/**
+ * Persists the Facebook/Instagram accounts a post should be auto-published to (Phase 3).
+ * Only accounts owned by the user and on facebook/instagram are kept; anything else is silently dropped.
+ * No-op until the publishing migration is applied.
+ */
+export async function persistPostTargets(pool, { postId, userId, targetAccountIds }) {
+  if (targetAccountIds === undefined) return { saved: false };
+  try {
+    const cap = await getPublishingSchemaCapability(pool);
+    if (!cap.postColumns) return { saved: false };
+    const raw = targetAccountIds && typeof targetAccountIds === 'object' ? targetAccountIds : {};
+    const clean = {};
+    for (const [platform, value] of Object.entries(raw)) {
+      const key = String(platform).toLowerCase();
+      if (key !== 'facebook' && key !== 'instagram') continue;
+      const ids = [...new Set((Array.isArray(value) ? value : [value]).filter((v) => typeof v === 'string' && v && v.length <= 64))].slice(0, 5);
+      const owned = [];
+      for (const id of ids) {
+        const [rows] = await pool.query('SELECT id FROM social_accounts WHERE id = ? AND user_id = ? AND platform = ?', [id, userId, key]);
+        if (rows[0]) owned.push(id);
+      }
+      if (owned.length) clean[key] = owned.length === 1 ? owned[0] : owned;
+    }
+    const json = Object.keys(clean).length ? JSON.stringify(clean) : null;
+    await pool.query('UPDATE social_posts SET target_accounts_json = ? WHERE id = ? AND (user_id = ? OR assigned_creator_id = ?)', [json, postId, userId, userId]);
+    return { saved: true };
+  } catch {
+    return { saved: false };
+  }
+}
+
+function parseJsonSafe(raw, fallback = null) {
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+/** Facebook user-level connection rows are an internal parent of discovered Pages; they are never shown as accounts. */
+function isHiddenParentRow(row) {
+  return row?.account_type === ACCOUNT_TYPES.FB_USER;
+}
+
+/**
+ * Reduced team list for non-admin users: no emails, and only people who can legitimately be assigned
+ * (themselves, REVIEWERs and ADMINs). Admins receive the full list unchanged.
+ */
+export function buildTeamMembersForRole(members, myRole, myUserId) {
+  if (myRole === 'ADMIN') return members;
+  return members
+    .filter((m) => m.id === myUserId || m.teamRole === 'ADMIN' || m.teamRole === 'REVIEWER')
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      email: '',
+      systemRole: m.id === myUserId ? m.systemRole : '',
+      teamRole: m.teamRole
+    }));
+}
 
 function sanitizeAccountRow(row) {
   const isExpired = Boolean(
     row.token_expires_at && new Date(row.token_expires_at).getTime() <= Date.now()
   );
+  const reconnectRequired = isReconnectRequired(row);
   const effectiveStatus = !row.oauth_connected
     ? 'MANUALLY ADDED'
     : isExpired
@@ -57,7 +131,14 @@ function sanitizeAccountRow(row) {
     scopes: row.scopes || null,
     connected_at: row.connected_at,
     last_synced_at: row.last_synced_at || null,
-    last_error: row.last_error || null
+    last_error: row.last_error || null,
+    account_type: row.account_type || null,
+    parent_account_id: row.parent_account_id || null,
+    reconnect_required: reconnectRequired,
+    publish_ready: Boolean(row.publish_ready) && !isExpired && !reconnectRequired,
+    readiness: parseJsonSafe(row.readiness_json),
+    readiness_checked_at: row.readiness_checked_at || null,
+    page_tasks: parseJsonSafe(row.page_tasks_json, [])
   };
 }
 
@@ -73,7 +154,7 @@ export class SocialController {
         return res.status(401).json({ success: false, error: 'Authentication required.' });
       }
       const [rows] = await pool.query('SELECT * FROM social_accounts WHERE user_id = ? ORDER BY connected_at DESC', [userId]);
-      return res.status(200).json({ success: true, accounts: rows.map(sanitizeAccountRow) });
+      return res.status(200).json({ success: true, accounts: rows.filter((r) => !isHiddenParentRow(r)).map(sanitizeAccountRow) });
     } catch (err) {
       console.error('[SocialController] listAccounts error:', err.message);
       return res.status(500).json({ success: false, error: err.message });
@@ -136,7 +217,7 @@ export class SocialController {
       const { code, state, error, error_description } = req.query;
 
       if (error) {
-        return failRedirect(String(error_description || error || 'OAuth authorization was cancelled.'));
+        return failRedirect(String(error) === 'access_denied' ? 'Authorization was cancelled.' : 'Authorization failed. Please try again.');
       }
 
       if (!code || !state) {
@@ -155,6 +236,15 @@ export class SocialController {
       const cfg = getPlatformOAuthConfig(platform);
       if (!cfg || !isPlatformConfigured(cfg)) {
         return failRedirect(`${platform} OAuth credentials are not configured on the server.`);
+      }
+
+      // Facebook Login (Pages) and Instagram Business Login are separate flows handled by the Meta account service.
+      if (cfg.platform === 'facebook' || cfg.platform === 'instagram') {
+        const connect = cfg.platform === 'facebook' ? connectFacebook : connectInstagram;
+        const outcome = await connect({ pool: getPool(), cfg, userId, code: String(code) });
+        return res.redirect(
+          `${frontendBase}/social/channels?oauth=success&platform=${encodeURIComponent(cfg.platform)}&accounts=${encodeURIComponent(String(outcome.count))}`
+        );
       }
 
       const tokens = await exchangeCodeForTokens(cfg, String(code), codeVerifier);
@@ -223,8 +313,8 @@ export class SocialController {
         `${frontendBase}/social/channels?oauth=success&platform=${encodeURIComponent(cfg.platform)}&handle=${encodeURIComponent(profile.handle)}`
       );
     } catch (err) {
-      console.error('[SocialController] handleOAuthCallback error:', err.message);
-      return failRedirect(err.message || 'OAuth callback failed.');
+      console.error('[SocialController] handleOAuthCallback error:', err.code || err.name || 'error');
+      return failRedirect(err instanceof MetaOAuthError ? err.safeMessage : 'OAuth connection failed. Please try again.');
     }
   }
 
@@ -244,8 +334,32 @@ export class SocialController {
         return res.status(404).json({ success: false, error: 'Social account not found or unauthorized.' });
       }
 
+      const account = rows[0];
+      if (account.platform === 'facebook' || account.platform === 'instagram') {
+        // Meta flows: Instagram refreshes via ig_refresh_token; Facebook tokens are re-validated (no refresh grant).
+        try {
+          if (account.platform === 'instagram') {
+            await refreshInstagramAccount({ pool, account });
+          } else {
+            const cfg = getPlatformOAuthConfig('facebook');
+            await checkAccountReadiness({ pool, cfg, account });
+          }
+          const [updated] = await pool.query('SELECT * FROM social_accounts WHERE id = ? AND user_id = ?', [id, userId]);
+          return res.status(200).json({ success: true, account: sanitizeAccountRow(updated[0]) });
+        } catch (metaErr) {
+          const safe = metaErr instanceof MetaOAuthError ? metaErr.safeMessage : 'Token refresh failed. Please reconnect the account.';
+          if (!(metaErr instanceof MetaOAuthError && metaErr.code === 'TOKEN_TOO_NEW')) {
+            await pool.query(
+              `UPDATE social_accounts SET status = 'NEEDS_REAUTH', last_error = ? WHERE id = ? AND user_id = ?`,
+              [String(metaErr.code || 'REFRESH_FAILED').slice(0, 120), id, userId]
+            );
+          }
+          return res.status(metaErr.statusCode || 400).json({ success: false, error: safe, code: metaErr.code || undefined });
+        }
+      }
+
       try {
-        await refreshPlatformAccessToken(rows[0]);
+        await refreshPlatformAccessToken(account);
         const [updated] = await pool.query('SELECT * FROM social_accounts WHERE id = ?', [id]);
         return res.status(200).json({ success: true, account: sanitizeAccountRow(updated[0]) });
       } catch (refreshErr) {
@@ -369,11 +483,77 @@ export class SocialController {
         return res.status(404).json({ success: false, error: 'Social account not found or unauthorized.' });
       }
 
+      // Facebook Page rows: remove only this Page. Never revoke the shared Facebook grant, never touch the parent or sibling Pages.
+      if (rows[0].account_type === ACCOUNT_TYPES.FB_PAGE) {
+        const result = await disconnectFacebookAccount({ pool, account: rows[0], scope: 'account' });
+        return res.status(200).json({ success: true, id, revocation: result.revocation });
+      }
+
       const revocation = await revokePlatformToken(rows[0]);
       await pool.query('DELETE FROM social_accounts WHERE id = ? AND user_id = ?', [id, userId]);
       return res.status(200).json({ success: true, id, revocation });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
+   * DELETE /api/social/accounts/:id/connection
+   * Disconnects the whole Facebook connection behind a Page (revokes the grant, removes the parent and all its Pages).
+   * For non-Facebook-Page accounts it behaves like a normal disconnect.
+   */
+  static async disconnectConnection(req, res) {
+    try {
+      const pool = getPool();
+      const userId = req.user?.id;
+      if (!userId || req.user?.isGuest) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+      const { id } = req.params;
+      const [rows] = await pool.query('SELECT * FROM social_accounts WHERE id = ? AND user_id = ?', [id, userId]);
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Social account not found or unauthorized.' });
+      }
+      if (rows[0].platform !== 'facebook' || !rows[0].account_type) {
+        return SocialController.disconnectAccount(req, res);
+      }
+      const result = await disconnectFacebookAccount({ pool, account: rows[0], scope: 'connection' });
+      return res.status(200).json({ success: true, id, revocation: result.revocation });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: 'Failed to disconnect the Facebook connection.' });
+    }
+  }
+
+  /**
+   * POST /api/social/accounts/:id/check-readiness
+   * Re-checks token validity, permissions and account type. A connected account is not assumed publish-ready.
+   */
+  static async checkReadiness(req, res) {
+    try {
+      const pool = getPool();
+      const userId = req.user?.id;
+      if (!userId || req.user?.isGuest) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+      const { id } = req.params;
+      const [rows] = await pool.query('SELECT * FROM social_accounts WHERE id = ? AND user_id = ?', [id, userId]);
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Social account not found or unauthorized.' });
+      }
+      const account = rows[0];
+      if (account.platform !== 'facebook' && account.platform !== 'instagram') {
+        return res.status(400).json({ success: false, error: 'Readiness checks are only available for Facebook and Instagram accounts.' });
+      }
+      const cfg = getPlatformOAuthConfig(account.platform);
+      if (!isPlatformConfigured(cfg)) {
+        return res.status(400).json({ success: false, error: `${cfg.label} OAuth is not configured on the server.`, code: 'OAUTH_NOT_CONFIGURED' });
+      }
+      const readiness = await checkAccountReadiness({ pool, cfg, account });
+      const [updated] = await pool.query('SELECT * FROM social_accounts WHERE id = ? AND user_id = ?', [id, userId]);
+      return res.status(200).json({ success: true, readiness, account: sanitizeAccountRow(updated[0]) });
+    } catch (err) {
+      const safe = err instanceof MetaOAuthError ? err.safeMessage : 'Readiness check failed.';
+      return res.status(err.statusCode || 500).json({ success: false, error: safe, code: err.code || undefined });
     }
   }
 
@@ -495,6 +675,7 @@ export class SocialController {
         ]
       );
 
+      await persistPostTargets(pool, { postId: id, userId, targetAccountIds: req.body?.targetAccountIds });
       const [rows] = await pool.query('SELECT * FROM social_posts WHERE id = ?', [id]);
       return res.status(201).json({ success: true, post: rows[0] });
     } catch (err) {
@@ -631,6 +812,22 @@ export class SocialController {
         return res.status(404).json({ success: false, error: 'Post not found or unauthorized.' });
       }
 
+      await persistPostTargets(pool, { postId: id, userId, targetAccountIds: req.body?.targetAccountIds });
+      // Edited/rescheduled after a failure: make failed accounts eligible again (never touches published accounts).
+      try {
+        const prev = existingRows[0];
+        const prevContentEmpty = !String(prev.content || '').trim();
+        const contentChanged = (content !== undefined && String(content) !== String(prev.content || ''))
+          || (prevContentEmpty && title !== undefined && title !== null && String(title) !== String(prev.title || ''))
+          || clearMedia === true
+          || (attachmentId !== undefined && (attachmentId || null) !== (prev.attachment_id || null))
+          || (mediaUrl !== undefined && (mediaUrl || null) !== (prev.media_url || null));
+        await resetPublicationsAfterEdit({
+          pool, postId: id, contentChanged, scheduleChanged: Boolean(nextSchedUtcStr) && nextSchedUtcStr !== formatUtcForMySQL(parseMySqlUtcDate(prev.scheduled_at_utc)), targetsChanged: req.body?.targetAccountIds !== undefined
+        });
+      } catch {
+        // never fail the edit because of publication bookkeeping
+      }
       const [rows] = await pool.query('SELECT * FROM social_posts WHERE id = ?', [id]);
       return res.status(200).json({ success: true, id, post: rows[0] });
     } catch (err) {
@@ -1550,7 +1747,7 @@ export class SocialController {
           teamRole: effectiveRole
         };
       });
-      return res.status(200).json({ success: true, myRole, members });
+      return res.status(200).json({ success: true, myRole, members: buildTeamMembersForRole(members, myRole, userId) });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }
@@ -2380,6 +2577,21 @@ export class SocialController {
         return res.status(403).json({ success: false, error: 'Unauthorized to reschedule this post.' });
       }
 
+      if (String(post.status || '').toUpperCase() === 'PUBLISHED') {
+        return res.status(409).json({ success: false, error: 'A published post cannot be rescheduled.' });
+      }
+      try {
+        const [activeClaims] = await pool.query(
+          "SELECT id FROM social_post_publications WHERE post_id = ? AND status = 'PUBLISHING' AND claimed_until > UTC_TIMESTAMP() LIMIT 1",
+          [id]
+        );
+        if (activeClaims.length > 0) {
+          return res.status(409).json({ success: false, error: 'Publishing is currently in progress for this post. Wait a moment and try again.' });
+        }
+      } catch {
+        // Publication table may not exist yet before migration 029
+      }
+
       const [cfgRows] = await pool.query('SELECT timezone FROM social_user_settings WHERE user_id = ?', [userId]);
       const resolvedTz = normalizeTimeZone(timezone || post.timezone || cfgRows[0]?.timezone || 'UTC');
       const finalTime = scheduledTime || post.scheduled_time || '09:00';
@@ -2401,6 +2613,12 @@ export class SocialController {
          WHERE id = ?`,
         [scheduledDate, finalTime, utcStr, resolvedTz, id]
       );
+
+      try {
+        await resetPublicationsAfterEdit({ pool, postId: id, scheduleChanged: true });
+      } catch {
+        // Non-blocking before migration 029
+      }
 
       const [updated] = await pool.query('SELECT * FROM social_posts WHERE id = ?', [id]);
       return res.status(200).json({ success: true, post: updated[0] });
@@ -2428,6 +2646,17 @@ export class SocialController {
       const post = rows[0];
       if (myRole !== 'ADMIN' && post.user_id !== userId && post.assigned_creator_id !== userId) {
         return res.status(403).json({ success: false, error: 'Unauthorized to cancel this post.' });
+      }
+      try {
+        const [activeClaims] = await pool.query(
+          "SELECT id FROM social_post_publications WHERE post_id = ? AND status = 'PUBLISHING' AND claimed_until > UTC_TIMESTAMP() LIMIT 1",
+          [id]
+        );
+        if (activeClaims.length > 0) {
+          return res.status(409).json({ success: false, error: 'Publishing is currently in progress for this post. Wait a moment before cancelling.' });
+        }
+      } catch {
+        // Publication table may not exist yet before migration 029
       }
 
       await pool.query(

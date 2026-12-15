@@ -2,10 +2,26 @@ import crypto from 'crypto';
 
 const ALGORITHM = 'aes-256-gcm';
 
+let keyWarningLogged = false;
+
+/**
+ * Reports which key source is active WITHOUT exposing any key material.
+ * 'dedicated' = SOCIAL_TOKEN_ENCRYPTION_KEY, 'jwt-fallback' = JWT_SECRET, 'missing' = none usable.
+ */
+export function getTokenKeySource() {
+  if (process.env.SOCIAL_TOKEN_ENCRYPTION_KEY && process.env.SOCIAL_TOKEN_ENCRYPTION_KEY.length >= 16) return 'dedicated';
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 16) return 'jwt-fallback';
+  return 'missing';
+}
+
 function getEncryptionKey() {
   const secret = process.env.SOCIAL_TOKEN_ENCRYPTION_KEY || process.env.JWT_SECRET;
   if (!secret || secret.length < 16) {
     throw new Error('SOCIAL_TOKEN_ENCRYPTION_KEY or JWT_SECRET must be configured to encrypt OAuth tokens.');
+  }
+  if (!keyWarningLogged && getTokenKeySource() === 'jwt-fallback') {
+    keyWarningLogged = true;
+    console.warn('[tokenCrypto] SOCIAL_TOKEN_ENCRYPTION_KEY is not set; falling back to JWT_SECRET for OAuth token encryption. Plan a key transition before rotating JWT_SECRET.');
   }
   return crypto.createHash('sha256').update(secret).digest();
 }
@@ -29,7 +45,11 @@ export function encryptToken(plaintext) {
  */
 export function decryptToken(payload) {
   if (!payload || typeof payload !== 'string') return null;
-  const parts = payload.split(':');
+  let parts = payload.split(':');
+  // Versioned format (future-ready): 'v1:iv:tag:data'. Legacy format: 'iv:tag:data' (still what encryptToken writes).
+  if (parts.length === 4 && /^v\d+$/.test(parts[0])) {
+    parts = parts.slice(1);
+  }
   if (parts.length !== 3) {
     throw new Error('Invalid encrypted token format.');
   }
