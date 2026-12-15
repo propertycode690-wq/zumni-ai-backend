@@ -239,13 +239,13 @@ export class AdminController {
       const pool = getPool();
 
       const [rows] = await pool.query(`
-        SELECT u.id, u.name, u.email, u.plan_badge, u.role, u.created_at,
+        SELECT u.id, u.name, u.email, u.avatar_url, u.plan_badge, u.role, u.created_at,
                COUNT(DISTINCT c.id) as conversationsCount
         FROM users u
         LEFT JOIN conversations c ON c.user_id = u.id
         WHERE LOWER(COALESCE(u.plan_badge, '')) != 'guest'
           AND COALESCE(u.email, '') NOT LIKE '%@guest.local'
-        GROUP BY u.id, u.name, u.email, u.plan_badge, u.role, u.created_at
+        GROUP BY u.id, u.name, u.email, u.avatar_url, u.plan_badge, u.role, u.created_at
         ORDER BY u.created_at DESC
       `);
 
@@ -290,6 +290,7 @@ export class AdminController {
           id: u.id,
           fullName: u.name || 'User',
           email: u.email,
+          avatarUrl: u.avatar_url || undefined,
           role,
           status: isSuspended ? 'SUSPENDED' : 'ACTIVE',
           planBadge: u.plan_badge || 'Active Member',
