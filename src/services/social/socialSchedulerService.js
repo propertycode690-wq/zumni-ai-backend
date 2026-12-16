@@ -3,6 +3,7 @@ import os from 'os';
 import { getPool } from '../../db/pool.js';
 import { refreshDueInstagramTokens } from './metaAccountService.js';
 import { runAutoPublishPass } from './socialAutoPublisher.js';
+import { isTokenKeyConfigured } from './tokenCrypto.js';
 import { isAutoPublishEnabled, getPublishingSchemaCapability } from './socialPublisherService.js';
 
 const INSTANCE_ID = `${os.hostname()}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
@@ -199,7 +200,7 @@ export function reminderCopy(kind, { auto, title, dateStr, timeStr, tz }) {
   return { title: 'Overdue Scheduled Post', message: `"${title}" is past its scheduled time (${when}) and still awaiting manual publishing.` };
 }
 
-async function tryInsertReminderAndNotify(pool, {
+export async function tryInsertReminderAndNotify(pool, {
   postId,
   userId,
   reminderType,
@@ -221,17 +222,24 @@ async function tryInsertReminderAndNotify(pool, {
   }
 
   const notifId = 'snotif_' + crypto.randomBytes(5).toString('hex');
-  await pool.query(
-    `INSERT INTO social_notifications
-     (id, user_id, type, title, message, post_id, actor_id, is_read)
-     VALUES (?, ?, ?, ?, ?, ?, 'system_scheduler', 0)`,
-    [notifId, userId, notifType, title, message, postId]
-  );
-
-  await pool.query(
-    'UPDATE social_reminders SET notification_id = ? WHERE id = ?',
-    [notifId, reminderId]
-  );
+  try {
+    await pool.query(
+      `INSERT INTO social_notifications
+       (id, user_id, type, title, message, post_id, actor_id, is_read)
+       VALUES (?, ?, ?, ?, ?, ?, 'system_scheduler', 0)`,
+      [notifId, userId, notifType, title, message, postId]
+    );
+    await pool.query(
+      'UPDATE social_reminders SET notification_id = ? WHERE id = ?',
+      [notifId, reminderId]
+    );
+  } catch (err) {
+    // The reminder row is the dedupe key. If the notification could not be written, remove the row (and any half-written
+    // notification) so the NEXT tick retries; otherwise the reminder would be silently lost forever.
+    await pool.query('DELETE FROM social_notifications WHERE id = ?', [notifId]).catch(() => {});
+    await pool.query('DELETE FROM social_reminders WHERE id = ?', [reminderId]).catch(() => {});
+    throw err;
+  }
 
   return true;
 }
@@ -474,6 +482,9 @@ export function startSocialScheduler() {
   if (schedulerTimer || startupTimeout) return;
   const intervalMs = Math.max(10000, Number(process.env.SOCIAL_SCHEDULER_INTERVAL_MS || 60000));
 
+  if (!isTokenKeyConfigured()) {
+    console.warn('[SocialScheduler] SOCIAL_TOKEN_ENCRYPTION_KEY is not configured (min 32 chars): connecting accounts and publishing are disabled until it is set.');
+  }
   console.log(`[SocialScheduler] Starting background reminder worker (interval=${intervalMs}ms, instance=${INSTANCE_ID})`);
   startupTimeout = setTimeout(() => {
     runSchedulerTick().catch((err) => console.error('[SocialScheduler] Initial tick failed:', err.message));

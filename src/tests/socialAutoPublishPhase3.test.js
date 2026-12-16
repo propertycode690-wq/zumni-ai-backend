@@ -3,7 +3,7 @@
 // in helpers/fakePublishingDb.js and Meta is a scripted fetch stub. These verify LOGIC against MOCKS only; they are not proof of
 // real Meta publishing.
 process.env.DATABASE_URL = 'mysql://nobody:nopass@127.0.0.1:1/none_test_only';
-process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'test-only-key-0123456789abcdef';
+process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'test-only-key-0123456789abcdef0123';
 process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef0123456789';
 process.env.BACKEND_PUBLIC_URL = 'https://api.example.test';
 
@@ -639,4 +639,33 @@ test('reminders: auto-managed posts never say "publish manually"; manual posts k
   assert.deepEqual([...await sched.loadAutoManagedPostIds(db)], ['a']);
   process.env.SOCIAL_AUTO_PUBLISH_ENABLED = 'false';
   assert.equal((await sched.loadAutoManagedPostIds(db)).size, 0, 'kill switch off -> reminders stay manual');
+});
+
+/* ------------------------------ REM-02: orphaned publication rows (account deleted -> account_id NULL) ------------------------------ */
+
+test('orphaned rows (account deleted, account_id NULL) never keep a post PUBLISHING and are never scanned', async () => {
+  const db = setup({ posts: [bothPost()] });
+  const meta = makeMeta();
+  await runPass(db, meta);
+  assert.equal(db.posts[0].status, 'PUBLISHED');
+  // the Instagram account is later deleted and a new failed/retryable row exists for it with the FK nulled
+  const ig = db.pubs.find((r) => r.platform === 'instagram');
+  Object.assign(ig, { account_id: null, status: 'FAILED', retryable: 1, attempt_count: 1, next_retry_at: minutes(-1), error_code: 'RATE_LIMITED' });
+  db.posts[0].status = 'PUBLISHING';
+  const before = meta.calls.length;
+  const out = await runPass(db, meta, minutes(5));
+  assert.equal(meta.calls.length, before, 'orphans are never sent');
+  assert.equal(out.retried, 0, 'orphans are not selected as retry work');
+  await pub.resyncPost({ pool: db, postId: 'post1', deps: { now: () => minutes(5) } });
+  assert.equal(db.posts[0].status, 'PUBLISHED', 'the remaining healthy account decides the post status');
+});
+
+test('an orphaned ambiguous Facebook row is not re-scanned by reconciliation every tick', async () => {
+  const db = setup({ posts: [post({ status: 'PUBLISHING' })] });
+  db.pubs.push({ id: 'p1', post_id: 'post1', user_id: 'u1', account_id: null, platform: 'facebook', status: 'FAILED', error_code: 'ATTEMPT_AMBIGUOUS',
+    retryable: 0, attempt_count: 1, last_attempt_at: minutes(-5), claimed_until: null, next_retry_at: null, created_at: new Date() });
+  const meta = makeMeta();
+  const out = await runPass(db, meta);
+  assert.equal(out.reconciled, 0);
+  assert.equal(meta.calls.length, 0);
 });

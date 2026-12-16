@@ -299,7 +299,13 @@ async function syncPostSummary(pool, { postId, cap, now }) {
   const [rows] = await pool.query('SELECT * FROM social_post_publications WHERE post_id = ? ORDER BY created_at ASC', [postId]);
   const results = rows.map((r) => toResult(r));
   // Removed/retired targets stay in history but must not block the remaining accounts from reaching PUBLISHED.
-  const activeRows = rows.filter((r) => !(r.status === PUB_STATUS.FAILED && (r.error_code === 'TARGET_REMOVED' || r.error_code === 'ACCOUNT_REMOVED')));
+  // A row whose account was deleted (FK ON DELETE SET NULL leaves account_id NULL) can never be worked again: it is history, not
+  // in-flight work, otherwise the post would stay PUBLISHING forever.
+  const activeRows = rows.filter((r) => {
+    if (r.status === PUB_STATUS.FAILED && (r.error_code === 'TARGET_REMOVED' || r.error_code === 'ACCOUNT_REMOVED')) return false;
+    if (!r.account_id && r.status !== PUB_STATUS.PUBLISHED) return false;
+    return true;
+  });
   const published = activeRows.filter((r) => r.status === PUB_STATUS.PUBLISHED).length;
   const failed = activeRows.filter((r) => r.status === PUB_STATUS.FAILED);
   // A failed row that the automatic publisher will still retry is "in flight", not failed.

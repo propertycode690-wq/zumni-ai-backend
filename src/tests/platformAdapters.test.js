@@ -2,7 +2,7 @@
 // SAFETY: no database or network. DATABASE_URL is forced to an unreachable dummy BEFORE imports; the DB is the in-memory fake
 // and Meta is a scripted fetch stub. These verify LOGIC against MOCKS only; they are NOT proof of real Meta publishing.
 process.env.DATABASE_URL = 'mysql://nobody:nopass@127.0.0.1:1/none_test_only';
-process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'test-only-key-0123456789abcdef';
+process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'test-only-key-0123456789abcdef0123';
 process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef0123456789';
 process.env.BACKEND_PUBLIC_URL = 'https://api.example.test';
 
