@@ -250,5 +250,78 @@ export class AuthController {
       return res.status(status).json({ success: false, error: err.message });
     }
   }
+
+  /**
+   * POST /api/auth/forgot-password
+   * Body: { email }
+   */
+  static async forgotPassword(req, res) {
+    try {
+      const { email } = req.body || {};
+      const ip = req.ip || '127.0.0.1';
+      const now = Date.now();
+      const windowMs = 15 * 60 * 1000;
+      const maxAttempts = 5;
+      const key = `${ip}:${String(email || '').trim().toLowerCase()}`;
+
+      if (!AuthController._resetRateBuckets) {
+        AuthController._resetRateBuckets = new Map();
+      }
+      const recent = (AuthController._resetRateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+      if (recent.length >= maxAttempts) {
+        return res.status(429).json({
+          success: false,
+          error: 'Too many password reset requests. Please try again in 15 minutes.'
+        });
+      }
+      recent.push(now);
+      AuthController._resetRateBuckets.set(key, recent);
+
+      const result = await AuthService.requestPasswordReset({ email, ip });
+      return res.status(200).json(result);
+    } catch (err) {
+      const status = err.statusCode || 500;
+      return res.status(status).json({
+        success: false,
+        code: err.code || undefined,
+        error: err.message || 'Failed to process password reset request.'
+      });
+    }
+  }
+
+  /**
+   * GET /api/auth/reset-password/verify?token=...
+   */
+  static async verifyResetToken(req, res) {
+    try {
+      const token = req.query?.token;
+      const result = await AuthService.verifyPasswordResetToken(token);
+      return res.status(200).json(result);
+    } catch (err) {
+      return res.status(500).json({ success: false, valid: false, error: 'Failed to verify reset token.' });
+    }
+  }
+
+  /**
+   * POST /api/auth/reset-password
+   * Body: { token, newPassword }
+   */
+  static async resetPassword(req, res) {
+    try {
+      const { token, newPassword } = req.body || {};
+      const result = await AuthService.resetPassword({
+        token,
+        newPassword,
+        ip: req.ip || '127.0.0.1'
+      });
+      return res.status(200).json(result);
+    } catch (err) {
+      const status = err.statusCode || 400;
+      return res.status(status).json({
+        success: false,
+        error: err.message || 'Failed to reset password.'
+      });
+    }
+  }
 }
 

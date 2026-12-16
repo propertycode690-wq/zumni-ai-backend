@@ -62,6 +62,9 @@ apiRouter.get('/crm/status', CrmController.getStatus);
 apiRouter.post('/auth/register', AuthController.register);
 apiRouter.post('/auth/login', AuthController.login);
 apiRouter.post('/auth/persona-login', AuthController.personaLogin);
+apiRouter.post('/auth/forgot-password', AuthController.forgotPassword);
+apiRouter.get('/auth/reset-password/verify', AuthController.verifyResetToken);
+apiRouter.post('/auth/reset-password', AuthController.resetPassword);
 
 // Public Social OAuth Callback (authenticated via single-use CSRF state in MySQL)
 apiRouter.get('/social/oauth/:platform/callback', SocialController.handleOAuthCallback);
@@ -119,6 +122,7 @@ apiRouter.get('/auth/superadmin-check', requireRole('SUPER_ADMIN'), (req, res) =
 apiRouter.get('/health/benchmark', requireRole('ADMIN', 'SUPER_ADMIN'), HealthController.benchmark);
 apiRouter.get('/admin/metrics', requireRole('ADMIN', 'SUPER_ADMIN'), AdminController.getMetrics);
 apiRouter.get('/admin/users', requireRole('ADMIN', 'SUPER_ADMIN'), AdminController.getUsers);
+apiRouter.post('/admin/users', requireRole('SUPER_ADMIN'), AdminController.createUser);
 apiRouter.patch('/admin/users/:id', requireRole('ADMIN', 'SUPER_ADMIN'), AdminController.updateUserStatus);
 apiRouter.get('/admin/audit-logs', requireRole('ADMIN', 'SUPER_ADMIN'), AdminController.getAuditLogs);
 
@@ -282,6 +286,10 @@ apiRouter.get('/creator/payouts', requireAuth, CreatorController.listPayouts);
 apiRouter.post('/creator/payouts', requireAuth, CreatorController.requestPayout);
 apiRouter.get('/admin/creator/submissions', requireRole('ADMIN', 'SUPER_ADMIN'), CreatorController.adminListSubmissions);
 apiRouter.patch('/admin/creator/submissions/:id/review', requireRole('ADMIN', 'SUPER_ADMIN'), CreatorController.adminReviewSubmission);
+apiRouter.get('/admin/creator/profiles', requireRole('ADMIN', 'SUPER_ADMIN'), CreatorController.adminListProfiles);
+apiRouter.patch('/admin/creator/profiles/:id/verify', requireRole('ADMIN', 'SUPER_ADMIN'), CreatorController.adminVerifyProfile);
+apiRouter.get('/admin/creator/payouts', requireRole('ADMIN', 'SUPER_ADMIN'), CreatorController.adminListPayouts);
+apiRouter.patch('/admin/creator/payouts/:id/status', requireRole('ADMIN', 'SUPER_ADMIN'), CreatorController.adminReviewPayout);
 
 // 7. Support & Moderation
 apiRouter.get('/support/tickets', requireAuth, SupportController.listUserTickets);
@@ -308,6 +316,13 @@ apiRouter.delete('/seo/keywords/:id', requireAuth, SeoController.deleteKeyword);
 apiRouter.get('/seo/projects', requireAuth, SeoController.listProjects);
 apiRouter.post('/seo/projects', requireAuth, SeoController.createProject);
 apiRouter.get('/admin/seo/overview', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminOverview);
+apiRouter.get('/admin/seo/projects', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminListProjects);
+apiRouter.post('/admin/seo/projects', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminCreateProject);
+apiRouter.patch('/admin/seo/projects/:id', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminUpdateProject);
+apiRouter.delete('/admin/seo/projects/:id', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminDeleteProject);
+apiRouter.post('/admin/seo/keywords', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminCreateKeyword);
+apiRouter.patch('/admin/seo/keywords/:id', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminUpdateKeyword);
+apiRouter.delete('/admin/seo/keywords/:id', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminDeleteKeyword);
 apiRouter.get('/admin/ai-tools', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), AdminAiToolsController.listTools);
 apiRouter.patch('/admin/ai-tools/:toolId', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), AdminAiToolsController.updateTool);
 
@@ -401,6 +416,10 @@ apiRouter.get('/store/orders', requireAuth, StoreController.listOrders);
 apiRouter.get('/merchant/profile', requireAuth, MerchantController.getProfile);
 apiRouter.patch('/merchant/profile', requireAuth, MerchantController.updateProfile);
 apiRouter.get('/merchant/transactions', requireAuth, MerchantController.listTransactions);
+apiRouter.get('/merchant/products', requireAuth, MerchantController.listProducts);
+apiRouter.post('/merchant/products', requireAuth, MerchantController.createProduct);
+apiRouter.patch('/merchant/products/:id', requireAuth, MerchantController.updateProduct);
+apiRouter.delete('/merchant/products/:id', requireAuth, MerchantController.deleteProduct);
 
 // 13. zBox Webmail
 apiRouter.get('/mail/accounts', requireAuth, MailController.listAccounts);

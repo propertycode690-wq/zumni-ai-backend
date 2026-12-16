@@ -34,6 +34,7 @@
     "jpeg-js": "^0.4.4",
     "multer": "^2.5.0",
     "mysql2": "^3.24.6",
+    "nodemailer": "^10.6.7",
     "pngjs": "^7.0.0"
   },
   "devDependencies": {

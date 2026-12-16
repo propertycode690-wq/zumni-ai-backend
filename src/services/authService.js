@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import { getPrisma } from '../db/prisma.js';
+import { getPrisma, getPrismaPool as getPool } from '../db/prisma.js';
 import { config } from '../config/index.js';
+import { EmailService } from './emailService.js';
 
 function getJwtSecret() {
   const secret = (process.env.JWT_SECRET || config.auth?.jwtSecret || '').trim();
@@ -365,6 +366,195 @@ export class AuthService {
       data: { password_hash: nextHash }
     });
     return { success: true, message: 'Password updated successfully.' };
+  }
+
+  static _getPool() {
+    return getPool();
+  }
+
+  static _hashResetToken(rawToken) {
+    return crypto.createHash('sha256').update(String(rawToken)).digest('hex');
+  }
+
+  /**
+   * Request a password reset email with a single-use 30-minute SHA-256 hashed token.
+   */
+  static async requestPasswordReset({ email, ip = '127.0.0.1' }) {
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(cleanEmail)) {
+      const err = new Error('Please enter a valid email address.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (!EmailService.isConfigured()) {
+      const err = new Error('Password recovery email service (SMTP) is not configured on this server.');
+      err.statusCode = 503;
+      err.code = 'EMAIL_SERVICE_UNCONFIGURED';
+      throw err;
+    }
+
+    const genericResponse = {
+      success: true,
+      message: 'If an active account exists for that email, a password reset link has been sent.'
+    };
+
+    const pool = AuthService._getPool();
+    const [userRows] = await pool.query(
+      'SELECT id, name, email, plan_badge FROM users WHERE LOWER(email) = ? LIMIT 1',
+      [cleanEmail]
+    );
+
+    if (!userRows || userRows.length === 0) {
+      return genericResponse;
+    }
+
+    const userRow = userRows[0];
+    if (AuthService.isSuspended(userRow)) {
+      return genericResponse;
+    }
+
+    const expiresMinutes = 30;
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = AuthService._hashResetToken(rawToken);
+    const tokenId = `prt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const expiresAt = new Date(Date.now() + expiresMinutes * 60 * 1000);
+
+    // Invalidate any previously issued unused tokens for this user
+    await pool.query(
+      'UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL',
+      [userRow.id]
+    );
+
+    await pool.query(
+      `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, requested_ip)
+       VALUES (?, ?, ?, ?, ?)`,
+      [tokenId, userRow.id, tokenHash, expiresAt, String(ip || '127.0.0.1').slice(0, 64)]
+    );
+
+    const resetUrl = `${EmailService.getFrontendBaseUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    await EmailService.sendPasswordResetEmail({
+      to: userRow.email,
+      name: userRow.name,
+      resetUrl,
+      expiresMinutes
+    });
+
+    return genericResponse;
+  }
+
+  /**
+   * Verify whether a password reset token is currently valid, unused, and unexpired.
+   */
+  static async verifyPasswordResetToken(rawToken) {
+    const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+    if (!token || token.length < 16) {
+      return { success: true, valid: false };
+    }
+
+    const tokenHash = AuthService._hashResetToken(token);
+    const pool = AuthService._getPool();
+    const [rows] = await pool.query(
+      `SELECT id, user_id, expires_at, used_at
+       FROM password_reset_tokens
+       WHERE token_hash = ?
+       LIMIT 1`,
+      [tokenHash]
+    );
+
+    if (!rows || rows.length === 0) {
+      return { success: true, valid: false };
+    }
+
+    const record = rows[0];
+    const isUnused = !record.used_at;
+    const isUnexpired = new Date(record.expires_at).getTime() > Date.now();
+    return { success: true, valid: isUnused && isUnexpired };
+  }
+
+  /**
+   * Complete a password reset using a valid single-use reset token.
+   */
+  static async resetPassword({ token, newPassword, ip = '127.0.0.1' }) {
+    const cleanToken = typeof token === 'string' ? token.trim() : '';
+    if (!cleanToken || cleanToken.length < 16) {
+      const err = new Error('Reset link is invalid or expired.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
+      const err = new Error('New password must be at least 6 characters long.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const tokenHash = AuthService._hashResetToken(cleanToken);
+    const pool = AuthService._getPool();
+    const [tokenRows] = await pool.query(
+      `SELECT id, user_id, expires_at, used_at
+       FROM password_reset_tokens
+       WHERE token_hash = ?
+       LIMIT 1`,
+      [tokenHash]
+    );
+
+    if (!tokenRows || tokenRows.length === 0) {
+      const err = new Error('Reset link is invalid or expired.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const tokenRecord = tokenRows[0];
+    if (tokenRecord.used_at || new Date(tokenRecord.expires_at).getTime() <= Date.now()) {
+      const err = new Error('Reset link is invalid or has expired. Please request a new one.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const [userRows] = await pool.query(
+      'SELECT id, email, plan_badge FROM users WHERE id = ? LIMIT 1',
+      [tokenRecord.user_id]
+    );
+    if (!userRows || userRows.length === 0) {
+      const err = new Error('User account not found.');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    if (AuthService.isSuspended(userRows[0])) {
+      const err = new Error('Your account has been suspended. Please contact an administrator.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const nextHash = AuthService.hashPassword(newPassword);
+    await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [nextHash, userRows[0].id]);
+    await pool.query(
+      'UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL',
+      [userRows[0].id]
+    );
+
+    try {
+      const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      await pool.query(
+        `INSERT INTO software_integration_audit_logs
+         (id, software_id, tenant_id, user_id, event_type, details, ip_address)
+         VALUES (?, 'platform-auth', 'default', ?, 'PASSWORD_RESET_COMPLETED', ?, ?)`,
+        [
+          logId,
+          userRows[0].email || userRows[0].id,
+          JSON.stringify({ userId: userRows[0].id }),
+          String(ip || '127.0.0.1').slice(0, 64)
+        ]
+      );
+    } catch {}
+
+    return {
+      success: true,
+      message: 'Password updated successfully. You can now sign in with your new password.'
+    };
   }
 }
 

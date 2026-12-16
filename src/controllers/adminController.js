@@ -3,6 +3,10 @@ import { getPrismaPool as getPool } from '../db/prisma.js';
 import { AuthService } from '../services/authService.js';
 
 export class AdminController {
+  static _getPool() {
+    return getPool();
+  }
+
   /**
    * GET /api/admin/metrics
    * Returns live dynamic platform telemetry and database counts.
@@ -307,6 +311,165 @@ export class AdminController {
     } catch (err) {
       console.error('[AdminController] getUsers error:', err.message);
       return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
+   * POST /api/admin/users
+   * Directly creates a new user account (SUPER_ADMIN only).
+   */
+  static async createUser(req, res) {
+    try {
+      const actorRole = AuthService.normalizeRole(req.user?.role);
+      if (actorRole !== 'SUPER_ADMIN') {
+        return res.status(403).json({
+          success: false,
+          error: 'Only SUPER_ADMIN may directly create users.'
+        });
+      }
+
+      const pool = AdminController._getPool();
+      const { name, email, password, role, planId } = req.body || {};
+
+      const cleanName = typeof name === 'string' ? name.trim() : '';
+      if (cleanName.length < 2 || cleanName.length > 120) {
+        return res.status(400).json({
+          success: false,
+          error: 'Full name must be between 2 and 120 characters.'
+        });
+      }
+
+      const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(cleanEmail) || cleanEmail.length > 191) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please enter a valid email address.'
+        });
+      }
+
+      if (typeof password !== 'string' || password.length < 6) {
+        return res.status(400).json({
+          success: false,
+          error: 'Password must be at least 6 characters long.'
+        });
+      }
+
+      const validRoles = ['USER', 'ADMIN', 'SUPER_ADMIN'];
+      const normalizedRole = role !== undefined ? String(role).trim().toUpperCase() : 'USER';
+      if (!validRoles.includes(normalizedRole)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Role must be USER, ADMIN, or SUPER_ADMIN.'
+        });
+      }
+
+      const [existingRows] = await pool.query(
+        'SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1',
+        [cleanEmail]
+      );
+      if (existingRows && existingRows.length > 0) {
+        return res.status(409).json({
+          success: false,
+          error: 'An account with this email already exists.'
+        });
+      }
+
+      let resolvedPlan = null;
+      const cleanPlanId = typeof planId === 'string' ? planId.trim() : '';
+      if (cleanPlanId) {
+        const [planRows] = await pool.query(
+          'SELECT id, name FROM pricing_plans WHERE id = ? LIMIT 1',
+          [cleanPlanId]
+        );
+        if (!planRows || planRows.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: 'Selected pricing plan was not found.'
+          });
+        }
+        resolvedPlan = {
+          id: String(planRows[0].id),
+          name: String(planRows[0].name)
+        };
+      }
+
+      const userId = `user_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const passwordHash = AuthService.hashPassword(password);
+      const initials = AuthService.computeInitials(cleanName);
+      const defaultBadge =
+        resolvedPlan?.name ||
+        (normalizedRole === 'SUPER_ADMIN'
+          ? 'Super Admin'
+          : normalizedRole === 'ADMIN'
+            ? 'Admin'
+            : 'Pro Member');
+
+      await pool.query(
+        `INSERT INTO users (id, name, email, password_hash, avatar_initials, plan_badge, role)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [userId, cleanName, cleanEmail, passwordHash, initials, defaultBadge, normalizedRole]
+      );
+
+      if (resolvedPlan) {
+        try {
+          const subId = `sub_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+          await pool.query(
+            `INSERT INTO user_subscriptions (id, user_id, plan_id, status, started_at)
+             VALUES (?, ?, ?, 'ACTIVE', NOW())`,
+            [subId, userId, resolvedPlan.id]
+          );
+        } catch (subErr) {
+          console.error('[AdminController] createUser subscription insert warning:', subErr.message);
+        }
+      }
+
+      try {
+        const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        await pool.query(
+          `INSERT INTO software_integration_audit_logs
+           (id, software_id, tenant_id, user_id, event_type, details, ip_address)
+           VALUES (?, 'platform-admin', 'default', ?, 'USER_CREATED_BY_SUPER_ADMIN', ?, ?)`,
+          [
+            logId,
+            req.user?.email || req.user?.id || 'superadmin@zunme.ai',
+            JSON.stringify({
+              targetUserId: userId,
+              email: cleanEmail,
+              role: normalizedRole,
+              planId: resolvedPlan?.id || null
+            }),
+            req.ip || '127.0.0.1'
+          ]
+        );
+      } catch {}
+
+      const joinedDate = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric'
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: `User ${cleanEmail} created with role ${normalizedRole}.`,
+        user: {
+          id: userId,
+          fullName: cleanName,
+          email: cleanEmail,
+          role: normalizedRole,
+          status: 'ACTIVE',
+          planBadge: defaultBadge,
+          planId: resolvedPlan?.id || null,
+          planName: resolvedPlan?.name || defaultBadge,
+          joinedDate,
+          conversationsCount: 0,
+          savedItemsCount: 0
+        }
+      });
+    } catch (err) {
+      console.error('[AdminController] createUser error:', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to create user.' });
     }
   }
 

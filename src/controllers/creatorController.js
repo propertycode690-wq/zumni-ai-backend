@@ -2,6 +2,28 @@ import { getPrismaPool as getPool } from '../db/prisma.js';
 import crypto from 'crypto';
 
 export class CreatorController {
+  static _getPool() {
+    return getPool();
+  }
+
+  static async _writeAuditLog(pool, req, eventType, details) {
+    try {
+      const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      await pool.query(
+        `INSERT INTO software_integration_audit_logs
+         (id, software_id, tenant_id, user_id, event_type, details, ip_address)
+         VALUES (?, 'creator-management', 'default', ?, ?, ?, ?)`,
+        [
+          logId,
+          req.user?.email || req.user?.id || 'admin@zunme.ai',
+          eventType,
+          JSON.stringify(details),
+          req.ip || '127.0.0.1'
+        ]
+      );
+    } catch {}
+  }
+
   /**
    * GET /api/creator/profile
    */
@@ -339,20 +361,11 @@ export class CreatorController {
         [nextStatus, nextFeedback, id]
       );
 
-      try {
-        const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-        await pool.query(
-          `INSERT INTO software_integration_audit_logs
-           (id, software_id, tenant_id, user_id, event_type, details, ip_address)
-           VALUES (?, 'creator-management', 'default', ?, 'CREATOR_SUBMISSION_REVIEWED', ?, ?)`,
-          [
-            logId,
-            req.user?.email || 'admin@zunme.ai',
-            JSON.stringify({ submissionId: id, status: nextStatus, feedback: nextFeedback }),
-            req.ip || '127.0.0.1'
-          ]
-        );
-      } catch {}
+      await CreatorController._writeAuditLog(pool, req, 'CREATOR_SUBMISSION_REVIEWED', {
+        submissionId: id,
+        status: nextStatus,
+        feedback: nextFeedback
+      });
 
       return res.status(200).json({
         success: true,
@@ -362,6 +375,334 @@ export class CreatorController {
       });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
+   * GET /api/admin/creator/profiles
+   * Lists creator profiles enriched with user info and submission counts for Admin badge verification.
+   */
+  static async adminListProfiles(req, res) {
+    try {
+      const pool = CreatorController._getPool();
+      const verifiedParam = req.query?.verified;
+      const search = typeof req.query?.search === 'string' ? req.query.search.trim() : '';
+
+      const whereClauses = [];
+      const params = [];
+
+      if (verifiedParam !== undefined && verifiedParam !== '' && String(verifiedParam).toLowerCase() !== 'all') {
+        const normalized = String(verifiedParam).toLowerCase();
+        if (normalized === 'true' || normalized === '1') {
+          whereClauses.push('is_verified = 1');
+        } else if (normalized === 'false' || normalized === '0') {
+          whereClauses.push('is_verified = 0');
+        } else {
+          return res.status(400).json({ success: false, error: 'Invalid verified filter value.' });
+        }
+      }
+
+      if (search) {
+        whereClauses.push('(display_name LIKE ? OR bio LIKE ? OR user_id LIKE ?)');
+        params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      }
+
+      const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+      const [rows] = await pool.query(
+        `SELECT id, user_id, display_name, bio, tier_level, is_verified, total_earnings, pending_balance, followers_count, created_at
+         FROM creator_profiles
+         ${whereSql}
+         ORDER BY created_at DESC`,
+        params
+      );
+
+      const userIds = [...new Set((rows || []).map((r) => r.user_id).filter(Boolean))];
+      const userMap = new Map();
+      const subCountMap = new Map();
+
+      if (userIds.length > 0) {
+        const placeholders = userIds.map(() => '?').join(',');
+        try {
+          const [userRows] = await pool.query(
+            `SELECT id, name, email FROM users WHERE id IN (${placeholders})`,
+            userIds
+          );
+          for (const u of userRows || []) {
+            userMap.set(String(u.id), { name: u.name, email: u.email });
+          }
+        } catch {}
+
+        try {
+          const [subRows] = await pool.query(
+            `SELECT creator_id,
+                    COUNT(*) AS total_submissions,
+                    SUM(CASE WHEN UPPER(COALESCE(status, '')) = 'APPROVED' THEN 1 ELSE 0 END) AS approved_submissions
+             FROM creator_submissions
+             WHERE creator_id IN (${placeholders})
+             GROUP BY creator_id`,
+            userIds
+          );
+          for (const s of subRows || []) {
+            subCountMap.set(String(s.creator_id), {
+              total: Number(s.total_submissions || 0),
+              approved: Number(s.approved_submissions || 0)
+            });
+          }
+        } catch {}
+      }
+
+      const profiles = (rows || []).map((cp) => {
+        const u = userMap.get(String(cp.user_id));
+        const counts = subCountMap.get(String(cp.user_id)) || { total: 0, approved: 0 };
+        return {
+          id: cp.id,
+          user_id: cp.user_id,
+          display_name: cp.display_name,
+          bio: cp.bio || '',
+          tier_level: cp.tier_level || 'Tier 1',
+          is_verified: Boolean(Number(cp.is_verified)),
+          total_earnings: Number(cp.total_earnings ?? 0),
+          pending_balance: Number(cp.pending_balance ?? 0),
+          followers_count: Number(cp.followers_count ?? 0),
+          created_at: cp.created_at,
+          user_name: u?.name || null,
+          user_email: u?.email || null,
+          total_submissions: counts.total,
+          approved_submissions: counts.approved
+        };
+      });
+
+      return res.status(200).json({ success: true, profiles });
+    } catch (err) {
+      console.error('[CreatorController] adminListProfiles error:', err.code || 'DB_ERROR', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to retrieve creator profiles.' });
+    }
+  }
+
+  /**
+   * PATCH /api/admin/creator/profiles/:id/verify
+   * Toggles is_verified on a creator profile in MariaDB.
+   */
+  static async adminVerifyProfile(req, res) {
+    try {
+      const pool = CreatorController._getPool();
+      const { id } = req.params;
+      const body = req.body || {};
+      const rawVerified = body.isVerified !== undefined ? body.isVerified : body.is_verified;
+
+      if (typeof rawVerified !== 'boolean') {
+        return res.status(400).json({ success: false, error: 'isVerified boolean is required.' });
+      }
+
+      const [existingRows] = await pool.query(
+        'SELECT id, user_id, display_name, is_verified FROM creator_profiles WHERE id = ? OR user_id = ? LIMIT 1',
+        [id, id]
+      );
+      if (!existingRows || existingRows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Creator profile not found.' });
+      }
+
+      const existing = existingRows[0];
+      const previousVerified = Boolean(Number(existing.is_verified));
+      const nextFlag = rawVerified ? 1 : 0;
+
+      await pool.query(
+        'UPDATE creator_profiles SET is_verified = ? WHERE id = ?',
+        [nextFlag, existing.id]
+      );
+
+      await CreatorController._writeAuditLog(pool, req, 'CREATOR_VERIFICATION_UPDATED', {
+        profileId: existing.id,
+        userId: existing.user_id,
+        previousVerified,
+        isVerified: rawVerified
+      });
+
+      return res.status(200).json({
+        success: true,
+        profile: {
+          id: existing.id,
+          user_id: existing.user_id,
+          display_name: existing.display_name,
+          is_verified: rawVerified
+        },
+        message: rawVerified ? 'Creator badge verified.' : 'Creator verification badge revoked.'
+      });
+    } catch (err) {
+      console.error('[CreatorController] adminVerifyProfile error:', err.code || 'DB_ERROR', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to update creator verification status.' });
+    }
+  }
+
+  /**
+   * GET /api/admin/creator/payouts
+   * Lists creator payout requests enriched with creator and user details.
+   */
+  static async adminListPayouts(req, res) {
+    try {
+      const pool = CreatorController._getPool();
+      const rawStatus = typeof req.query?.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+      const validFilters = ['PENDING', 'APPROVED', 'REJECTED', 'PAID'];
+
+      let whereSql = '';
+      const params = [];
+      if (rawStatus && rawStatus !== 'ALL') {
+        if (!validFilters.includes(rawStatus)) {
+          return res.status(400).json({ success: false, error: 'Invalid payout status filter.' });
+        }
+        whereSql = 'WHERE UPPER(COALESCE(status, \'\')) = ?';
+        params.push(rawStatus);
+      }
+
+      const [rows] = await pool.query(
+        `SELECT id, creator_id, amount, status, payout_method, requested_at, processed_at
+         FROM creator_payouts
+         ${whereSql}
+         ORDER BY requested_at DESC`,
+        params
+      );
+
+      const creatorIds = [...new Set((rows || []).map((r) => r.creator_id).filter(Boolean))];
+      const userMap = new Map();
+      const profileMap = new Map();
+
+      if (creatorIds.length > 0) {
+        const placeholders = creatorIds.map(() => '?').join(',');
+        try {
+          const [userRows] = await pool.query(
+            `SELECT id, name, email FROM users WHERE id IN (${placeholders})`,
+            creatorIds
+          );
+          for (const u of userRows || []) {
+            userMap.set(String(u.id), { name: u.name, email: u.email });
+          }
+        } catch {}
+
+        try {
+          const [profRows] = await pool.query(
+            `SELECT user_id, display_name, is_verified FROM creator_profiles WHERE user_id IN (${placeholders})`,
+            creatorIds
+          );
+          for (const p of profRows || []) {
+            profileMap.set(String(p.user_id), {
+              display_name: p.display_name,
+              is_verified: Boolean(Number(p.is_verified))
+            });
+          }
+        } catch {}
+      }
+
+      const payouts = (rows || []).map((po) => {
+        const u = userMap.get(String(po.creator_id));
+        const prof = profileMap.get(String(po.creator_id));
+        return {
+          id: po.id,
+          creator_id: po.creator_id,
+          amount: Number(po.amount ?? 0),
+          status: String(po.status || 'PENDING').toUpperCase(),
+          payout_method: po.payout_method || 'Direct Bank / ACH',
+          requested_at: po.requested_at,
+          processed_at: po.processed_at || null,
+          display_name: prof?.display_name || null,
+          is_verified: prof?.is_verified ?? false,
+          creator_name: u?.name || prof?.display_name || null,
+          creator_email: u?.email || null
+        };
+      });
+
+      return res.status(200).json({ success: true, payouts });
+    } catch (err) {
+      console.error('[CreatorController] adminListPayouts error:', err.code || 'DB_ERROR', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to retrieve creator payouts.' });
+    }
+  }
+
+  /**
+   * PATCH /api/admin/creator/payouts/:id/status
+   * Approves or rejects a PENDING creator payout request in MariaDB (no live Stripe transfer).
+   */
+  static async adminReviewPayout(req, res) {
+    try {
+      const pool = CreatorController._getPool();
+      const { id } = req.params;
+      const { status, note } = req.body || {};
+
+      const nextStatus = typeof status === 'string' ? status.trim().toUpperCase() : '';
+      if (nextStatus === 'PAID') {
+        return res.status(400).json({
+          success: false,
+          error: 'Live payout transfer (PAID) is not supported here. Only APPROVED or REJECTED status updates are allowed.'
+        });
+      }
+      if (!['APPROVED', 'REJECTED'].includes(nextStatus)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Status must be APPROVED or REJECTED.'
+        });
+      }
+
+      const [existingRows] = await pool.query(
+        'SELECT id, creator_id, amount, status, payout_method, requested_at, processed_at FROM creator_payouts WHERE id = ?',
+        [id]
+      );
+      if (!existingRows || existingRows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Payout request not found.' });
+      }
+
+      const existing = existingRows[0];
+      const currentStatus = String(existing.status || 'PENDING').trim().toUpperCase();
+      if (currentStatus !== 'PENDING') {
+        return res.status(409).json({
+          success: false,
+          error: `Payout request is already ${currentStatus} and cannot be modified.`
+        });
+      }
+
+      await pool.query(
+        'UPDATE creator_payouts SET status = ?, processed_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [nextStatus, id]
+      );
+
+      let processedAt = new Date().toISOString();
+      try {
+        const [updatedRows] = await pool.query(
+          'SELECT processed_at FROM creator_payouts WHERE id = ?',
+          [id]
+        );
+        if (updatedRows?.[0]?.processed_at) {
+          processedAt = updatedRows[0].processed_at;
+        }
+      } catch {}
+
+      const trimmedNote = typeof note === 'string' ? note.trim() : '';
+      await CreatorController._writeAuditLog(pool, req, 'CREATOR_PAYOUT_REVIEWED', {
+        payoutId: id,
+        creatorId: existing.creator_id,
+        amount: Number(existing.amount ?? 0),
+        previousStatus: currentStatus,
+        status: nextStatus,
+        note: trimmedNote || null
+      });
+
+      return res.status(200).json({
+        success: true,
+        payout: {
+          id: existing.id,
+          creator_id: existing.creator_id,
+          amount: Number(existing.amount ?? 0),
+          status: nextStatus,
+          payout_method: existing.payout_method || 'Direct Bank / ACH',
+          requested_at: existing.requested_at,
+          processed_at: processedAt
+        },
+        message:
+          nextStatus === 'APPROVED'
+            ? 'Payout request marked APPROVED in database (manual settlement required; no live transfer executed).'
+            : 'Payout request marked REJECTED in database.'
+      });
+    } catch (err) {
+      console.error('[CreatorController] adminReviewPayout error:', err.code || 'DB_ERROR', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to update payout status.' });
     }
   }
 
