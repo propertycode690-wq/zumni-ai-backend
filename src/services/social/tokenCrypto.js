@@ -2,28 +2,30 @@ import crypto from 'crypto';
 
 const ALGORITHM = 'aes-256-gcm';
 
-let keyWarningLogged = false;
+export const MIN_TOKEN_KEY_LENGTH = 32;
 
 /**
- * Reports which key source is active WITHOUT exposing any key material.
- * 'dedicated' = SOCIAL_TOKEN_ENCRYPTION_KEY, 'jwt-fallback' = JWT_SECRET, 'missing' = none usable.
+ * OAuth tokens are encrypted ONLY with the dedicated SOCIAL_TOKEN_ENCRYPTION_KEY (min 32 chars).
+ * There is deliberately NO fallback to JWT_SECRET: rotating or leaking the session-signing secret must never affect, or
+ * expose, stored social tokens.
+ * Reports the key state WITHOUT exposing any key material: 'dedicated' | 'missing'.
  */
 export function getTokenKeySource() {
-  if (process.env.SOCIAL_TOKEN_ENCRYPTION_KEY && process.env.SOCIAL_TOKEN_ENCRYPTION_KEY.length >= 16) return 'dedicated';
-  if (process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 16) return 'jwt-fallback';
-  return 'missing';
+  const key = process.env.SOCIAL_TOKEN_ENCRYPTION_KEY;
+  return typeof key === 'string' && key.trim().length >= MIN_TOKEN_KEY_LENGTH ? 'dedicated' : 'missing';
+}
+
+export function isTokenKeyConfigured() {
+  return getTokenKeySource() === 'dedicated';
 }
 
 function getEncryptionKey() {
-  const secret = process.env.SOCIAL_TOKEN_ENCRYPTION_KEY || process.env.JWT_SECRET;
-  if (!secret || secret.length < 16) {
-    throw new Error('SOCIAL_TOKEN_ENCRYPTION_KEY or JWT_SECRET must be configured to encrypt OAuth tokens.');
+  if (!isTokenKeyConfigured()) {
+    const err = new Error(`SOCIAL_TOKEN_ENCRYPTION_KEY must be configured (at least ${MIN_TOKEN_KEY_LENGTH} characters) to encrypt or decrypt OAuth tokens.`);
+    err.code = 'TOKEN_KEY_MISSING';
+    throw err;
   }
-  if (!keyWarningLogged && getTokenKeySource() === 'jwt-fallback') {
-    keyWarningLogged = true;
-    console.warn('[tokenCrypto] SOCIAL_TOKEN_ENCRYPTION_KEY is not set; falling back to JWT_SECRET for OAuth token encryption. Plan a key transition before rotating JWT_SECRET.');
-  }
-  return crypto.createHash('sha256').update(secret).digest();
+  return crypto.createHash('sha256').update(process.env.SOCIAL_TOKEN_ENCRYPTION_KEY.trim()).digest();
 }
 
 /**

@@ -2,7 +2,7 @@
 // SAFETY: no database access. DATABASE_URL is forced to an unreachable dummy BEFORE any import, the pool is a
 // recording fake, and global fetch is stubbed per test. No real tokens are used.
 process.env.DATABASE_URL = 'mysql://nobody:nopass@127.0.0.1:1/none_test_only';
-process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'test-only-key-0123456789abcdef';
+process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'test-only-key-0123456789abcdef0123';
 process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef0123456789';
 
 import test, { beforeEach, afterEach } from 'node:test';

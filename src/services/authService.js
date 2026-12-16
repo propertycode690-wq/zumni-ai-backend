@@ -66,6 +66,7 @@ export class AuthService {
         email: user.email,
         name: user.name,
         role,
+        tokenVersion: Number(user.token_version ?? 0),
         iat: now,
         exp: now + 30 * 24 * 60 * 60 * 1000 // 30 days validity
       })
@@ -77,6 +78,19 @@ export class AuthService {
       .digest('base64url');
 
     return `${header}.${payload}.${signature}`;
+  }
+
+  /**
+   * Increment token_version for a user to immediately revoke all existing JWTs.
+   */
+  static async revokeAllSessions(userId) {
+    const prisma = getPrisma();
+    const updated = await prisma.users.update({
+      where: { id: userId },
+      data: { token_version: { increment: 1 } },
+      select: { id: true, token_version: true }
+    });
+    return updated;
   }
 
   /**

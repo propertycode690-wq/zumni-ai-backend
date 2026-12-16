@@ -6,7 +6,7 @@ import { getPlatformOAuthConfig } from './socialOAuthService.js';
 /**
  * Facebook Page adapter. Publishes to a connected Page with the Page access token (never a personal login).
  * Graph has NO idempotency key, so an ambiguous write is protected from automatic retry and reconciled against the Page feed.
- * Meta docs: POST /{page-id}/feed | /photos | /videos ; read-back GET /{page-id}/feed (pages_read_engagement, pages_read_user_content).
+ * Meta docs: POST /{page-id}/feed | /photos | /videos ; read-back GET /{page-id}/feed (pages_read_engagement covers the Page's own posts; pages_read_user_content is for others' content and is NOT confirmed necessary - verify live).
  */
 
 const IMAGE_MAX = 10 * 1024 * 1024;

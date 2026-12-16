@@ -3,7 +3,7 @@
 // fake that interprets only the exact SQL shapes the publisher issues, and Meta is a scripted fetch stub passed via deps.
 // These tests verify logic against MOCKED Meta responses only; they are not proof of real Meta publishing.
 process.env.DATABASE_URL = 'mysql://nobody:nopass@127.0.0.1:1/none_test_only';
-process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'test-only-key-0123456789abcdef';
+process.env.SOCIAL_TOKEN_ENCRYPTION_KEY = 'test-only-key-0123456789abcdef0123';
 process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef0123456789';
 process.env.BACKEND_PUBLIC_URL = 'https://api.example.test';
 

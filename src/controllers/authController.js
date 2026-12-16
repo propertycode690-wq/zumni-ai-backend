@@ -252,6 +252,25 @@ export class AuthController {
   }
 
   /**
+   * POST /api/auth/logout-all
+   * Revokes all active JWT sessions for the authenticated user.
+   */
+  static async logoutAll(req, res) {
+    try {
+      await AuthService.revokeAllSessions(req.user.id);
+      return res.json({
+        success: true,
+        message: 'All active sessions have been revoked.'
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: err.message || 'Failed to revoke sessions.'
+      });
+    }
+  }
+
+  /**
    * POST /api/auth/forgot-password
    * Body: { email }
    */

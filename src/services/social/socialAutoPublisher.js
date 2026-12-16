@@ -40,7 +40,7 @@ export async function runAutoPublishPass({ pool = getPool(), now = new Date(), b
   // 1. Providers without idempotency (e.g. Facebook): look for ambiguous/interrupted attempts on the Page before anything can be retried.
   const [ambiguous] = await pool.query(
     `SELECT * FROM social_post_publications
-     WHERE platform IN (${reconcilablePlatformsSql()}) AND status = 'FAILED' AND error_code IN ('ATTEMPT_INTERRUPTED','ATTEMPT_AMBIGUOUS')
+     WHERE platform IN (${reconcilablePlatformsSql()}) AND account_id IS NOT NULL AND status = 'FAILED' AND error_code IN ('ATTEMPT_INTERRUPTED','ATTEMPT_AMBIGUOUS')
      ORDER BY last_attempt_at ASC LIMIT ?`,
     [batchSize]
   );
@@ -89,9 +89,9 @@ export async function runAutoPublishPass({ pool = getPool(), now = new Date(), b
   );
   const [work] = await pool.query(
     `SELECT DISTINCT post_id AS id, user_id FROM social_post_publications
-     WHERE (status = 'FAILED' AND retryable = 1 AND next_retry_at IS NOT NULL AND next_retry_at <= ? AND attempt_count < ?)
+     WHERE account_id IS NOT NULL AND ((status = 'FAILED' AND retryable = 1 AND next_retry_at IS NOT NULL AND next_retry_at <= ? AND attempt_count < ?)
         OR (status = 'PROCESSING' AND (claimed_until IS NULL OR claimed_until < ?))
-        OR (status = 'PUBLISHING' AND claimed_until < ?)
+        OR (status = 'PUBLISHING' AND claimed_until < ?))
      LIMIT ?`,
     [now, MAX_AUTO_ATTEMPTS, now, now, batchSize]
   );

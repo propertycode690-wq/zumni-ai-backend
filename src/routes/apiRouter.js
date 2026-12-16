@@ -111,6 +111,7 @@ apiRouter.use(maintenanceModeMiddleware);
 apiRouter.get('/auth/me', AuthController.me);
 apiRouter.patch('/auth/profile', requireAuth, AuthController.updateProfile);
 apiRouter.post('/auth/change-password', requireAuth, AuthController.changePassword);
+apiRouter.post('/auth/logout-all', requireAuth, AuthController.logoutAll);
 apiRouter.get('/auth/admin-check', requireRole('ADMIN', 'SUPER_ADMIN'), (req, res) => {
   res.json({ success: true, authorized: true, role: req.user.role });
 });

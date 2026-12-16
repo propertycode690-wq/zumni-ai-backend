@@ -115,7 +115,7 @@ export function makeDb({ metaCap = true, pubTable = true, postCols = true } = {}
     // ---- Phase 3 selection queries ----
     if (text.startsWith('SELECT * FROM social_post_publications WHERE platform IN (') && text.includes("status = 'FAILED' AND error_code IN")) {
       const listed = [...text.matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]).filter((v) => !v.startsWith('ATTEMPT') && v !== 'FAILED');
-      return [db.pubs.filter((p) => listed.includes(p.platform) && p.status === 'FAILED' && ['ATTEMPT_INTERRUPTED', 'ATTEMPT_AMBIGUOUS'].includes(p.error_code))
+      return [db.pubs.filter((p) => listed.includes(p.platform) && p.account_id && p.status === 'FAILED' && ['ATTEMPT_INTERRUPTED', 'ATTEMPT_AMBIGUOUS'].includes(p.error_code))
         .slice(0, params[0]).map((r) => ({ ...r }))];
     }
     const postDue = (p, strictLt) => String(p.status).toUpperCase() === 'SCHEDULED' && p.approval_status === 'APPROVED' && !p.cancelled_at
@@ -134,6 +134,7 @@ export function makeDb({ metaCap = true, pubTable = true, postCols = true } = {}
       const [now, max, nowC, nowD, limit] = params;
       const seen = new Map();
       for (const r of db.pubs) {
+        if (!r.account_id) continue;
         const hit = (r.status === 'FAILED' && r.retryable === 1 && r.next_retry_at && toMs(r.next_retry_at) <= toMs(now) && r.attempt_count < max)
           || (r.status === 'PROCESSING' && (!r.claimed_until || toMs(r.claimed_until) < toMs(nowC)))
           || (r.status === 'PUBLISHING' && toMs(r.claimed_until) < toMs(nowD));
