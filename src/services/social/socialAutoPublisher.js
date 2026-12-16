@@ -1,9 +1,10 @@
 import { getPool } from '../../db/pool.js';
 import {
   publishPost,
-  reconcileFacebookPublication,
+  reconcilePublication,
   abandonIneligiblePublications,
   resyncPost,
+  reconcilablePlatformsSql,
   getPublishingSchemaCapability,
   MAX_AUTO_ATTEMPTS
 } from './socialPublisherService.js';
@@ -36,10 +37,10 @@ export async function runAutoPublishPass({ pool = getPool(), now = new Date(), b
   const runDeps = { ...deps, now: () => now };
   const cutoff = new Date(now.getTime() - maxLateHours() * 3600 * 1000);
 
-  // 1. Facebook: look for ambiguous/interrupted attempts on the Page before anything can be retried.
+  // 1. Providers without idempotency (e.g. Facebook): look for ambiguous/interrupted attempts on the Page before anything can be retried.
   const [ambiguous] = await pool.query(
     `SELECT * FROM social_post_publications
-     WHERE platform = 'facebook' AND status = 'FAILED' AND error_code IN ('ATTEMPT_INTERRUPTED','ATTEMPT_AMBIGUOUS')
+     WHERE platform IN (${reconcilablePlatformsSql()}) AND status = 'FAILED' AND error_code IN ('ATTEMPT_INTERRUPTED','ATTEMPT_AMBIGUOUS')
      ORDER BY last_attempt_at ASC LIMIT ?`,
     [batchSize]
   );
@@ -48,7 +49,7 @@ export async function runAutoPublishPass({ pool = getPool(), now = new Date(), b
     try {
       const [posts] = await pool.query('SELECT * FROM social_posts WHERE id = ? AND user_id = ?', [row.post_id, row.user_id]);
       if (!posts[0]) continue;
-      const r = await reconcileFacebookPublication({ pool, row, post: posts[0], deps: runDeps });
+      const r = await reconcilePublication({ pool, row, post: posts[0], deps: runDeps });
       if (r.reconciled) { summary.reconciled += 1; touched.add(row.post_id); }
     } catch {
       summary.errors += 1;

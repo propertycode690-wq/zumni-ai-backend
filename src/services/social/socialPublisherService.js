@@ -2,9 +2,14 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { getPool } from '../../db/pool.js';
 import { decryptToken } from './tokenCrypto.js';
-import { META_GRAPH_VERSION, getMetaSchemaCapability, checkAccountReadiness, ACCOUNT_TYPES } from './metaAccountService.js';
+import { getMetaSchemaCapability } from './metaAccountService.js';
+import { PublishError, sanitizeMetaMessage } from './publishErrors.js';
+import { classifyMetaError } from './metaGraphClient.js';
+import { getPlatformAdapter, requirePlatformAdapter, supportedPlatforms, platformsWhere, sqlPlatformList } from './platformAdapterRegistry.js';
+
+// Re-exported so existing importers keep working; the implementations live in the neutral modules above.
+export { PublishError, sanitizeMetaMessage, classifyMetaError, supportedPlatforms };
 import { buildPublicMediaUrl, MediaUrlError } from './publishMediaSigner.js';
-import { getPlatformOAuthConfig } from './socialOAuthService.js';
 
 /**
  * Real Facebook Page + Instagram publishing (Phase 2).
@@ -20,8 +25,6 @@ import { getPlatformOAuthConfig } from './socialOAuthService.js';
  * or returned. One (post, account) pair has exactly one publication row; publishing is claimed atomically.
  */
 
-const FB_GRAPH = `https://graph.facebook.com/${META_GRAPH_VERSION}`;
-const IG_GRAPH = `https://graph.instagram.com/${META_GRAPH_VERSION}`;
 
 export const PUB_STATUS = Object.freeze({
   PENDING: 'PENDING',
@@ -63,132 +66,6 @@ export function extractTargetIds(raw) {
   return [...new Set(out)];
 }
 const READINESS_STALE_MS = 6 * 60 * 60 * 1000;
-const IG_CAPTION_MAX = 2200;
-const IG_IMAGE_MAX = 8 * 1024 * 1024;
-const IG_VIDEO_MAX = 300 * 1024 * 1024;
-const FB_IMAGE_MAX = 10 * 1024 * 1024;
-const FB_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif']);
-const VIDEO_MIMES = new Set(['video/mp4', 'video/quicktime']);
-
-export class PublishError extends Error {
-  constructor(code, safeMessage, { retryable = false, status = 400, metaCode = null, subcode = null, reauth = false, ambiguous = false } = {}) {
-    super(safeMessage);
-    this.name = 'PublishError';
-    this.code = code;
-    this.safeMessage = safeMessage;
-    this.retryable = retryable;
-    this.statusCode = status;
-    this.metaCode = metaCode;
-    this.subcode = subcode;
-    this.reauth = reauth;
-    // true when a WRITE may have been accepted by Meta even though we got no definitive answer (network loss / 5xx-style transient)
-    this.ambiguous = ambiguous;
-  }
-}
-
-/* -------------------------------------------------------------------------- */
-/* Helpers                                                                    */
-/* -------------------------------------------------------------------------- */
-
-/** Removes anything that looks like a credential from provider-supplied text. */
-export function sanitizeMetaMessage(text, secrets = []) {
-  let out = String(text || '');
-  for (const s of secrets) {
-    if (s && typeof s === 'string' && s.length >= 6) out = out.split(s).join('[redacted]');
-  }
-  out = out
-    .replace(/access_token=[^&\s"']+/gi, 'access_token=[redacted]')
-    .replace(/\b(EA[A-Za-z0-9]{20,}|IG[A-Za-z0-9_-]{20,})\b/g, '[redacted]')
-    .replace(/[A-Za-z0-9_\-]{48,}/g, '[redacted]');
-  return out.replace(/\s+/g, ' ').trim().slice(0, 300);
-}
-
-const RATE_CODES = new Set([4, 17, 32, 341, 613, 80001, 80002]);
-
-/** Maps a Meta error object to a typed PublishError. */
-export function classifyMetaError(errObj, httpStatus, secrets = []) {
-  const code = Number(errObj?.code);
-  const sub = errObj?.error_subcode !== undefined ? Number(errObj.error_subcode) : null;
-  const detail = sanitizeMetaMessage(errObj?.error_user_msg || errObj?.message || '', secrets);
-  const withDetail = (base) => (detail ? `${base} (Meta: ${detail})` : base);
-  const opts = { metaCode: Number.isFinite(code) ? code : null, subcode: sub, status: httpStatus || 400 };
-
-  if (code === 190 || code === 102 || httpStatus === 401) {
-    return new PublishError('TOKEN_INVALID', 'The access token is invalid or expired. Reconnect the account.', { ...opts, status: 401, reauth: true });
-  }
-  if (RATE_CODES.has(code)) {
-    return new PublishError('RATE_LIMITED', 'Meta rate limit reached. Try again later.', { ...opts, status: 429, retryable: true });
-  }
-  if (sub === 2207042) {
-    return new PublishError('DAILY_LIMIT_REACHED', 'The Instagram daily publishing limit has been reached.', { ...opts, retryable: false });
-  }
-  if (sub === 2207027 || code === 9007) {
-    return new PublishError('MEDIA_NOT_READY', 'Instagram is still processing the media. Try again shortly.', { ...opts, retryable: true });
-  }
-  if (sub === 2207052 || sub === 2207003 || code === 389) {
-    return new PublishError('MEDIA_FETCH_FAILED', 'Meta could not download the media from the public URL.', { ...opts, retryable: true });
-  }
-  if (sub === 2207004 || sub === 2207005 || sub === 2207009 || sub === 2207026 || code === 324 || code === 382) {
-    return new PublishError('MEDIA_INVALID', withDetail('Meta rejected the media format, size or ratio.'), opts);
-  }
-  if (sub === 2207010 || sub === 2207040) {
-    return new PublishError('CAPTION_INVALID', withDetail('The caption exceeds Instagram limits.'), opts);
-  }
-  if (sub === 2207050 || sub === 2207051 || code === 368) {
-    return new PublishError('ACCOUNT_RESTRICTED', withDetail('Meta restricted publishing for this account or content.'), opts);
-  }
-  if (code === 506) {
-    return new PublishError('DUPLICATE_CONTENT', 'Facebook rejected this as a duplicate of a recent post.', opts);
-  }
-  if (code === 10 || (code >= 200 && code <= 299)) {
-    return new PublishError('PERMISSION_DENIED', withDetail('Missing permission or Page role to publish.'), { ...opts, status: 403 });
-  }
-  if (code === 1 || code === 2 || errObj?.is_transient === true) {
-    return new PublishError('META_TRANSIENT', 'Meta had a temporary problem. Try again.', { ...opts, retryable: true });
-  }
-  return new PublishError('META_API_ERROR', withDetail('Meta rejected the request.'), opts);
-}
-
-async function callMeta({ url, method = 'POST', params = {}, token, deps }) {
-  const doFetch = deps.fetch || globalThis.fetch;
-  const form = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') form.set(k, String(v));
-  let target = url;
-  const init = {
-    method,
-    headers: { Accept: 'application/json' },
-    ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(30_000) } : {})
-  };
-  if (method === 'POST') {
-    form.set('access_token', token); // body, never URL, for writes
-    init.headers['Content-Type'] = 'application/x-www-form-urlencoded';
-    init.body = form.toString();
-  } else {
-    form.set('access_token', token);
-    target = `${url}?${form.toString()}`;
-  }
-  let res;
-  try {
-    res = await doFetch(target, init);
-  } catch {
-    throw new PublishError('META_UNREACHABLE', 'Could not reach Meta. Try again later.', { retryable: true, status: 502, ambiguous: method === 'POST' });
-  }
-  let parseFailed = false;
-  const data = await res.json().catch(() => {
-    parseFailed = true;
-    return {};
-  });
-  if (!res.ok || data?.error || parseFailed) {
-    const e = classifyMetaError(data?.error || {}, res.status, [token]);
-    if (method === 'POST' && (e.code === 'META_TRANSIENT' || res.status >= 500 || parseFailed)) {
-      e.ambiguous = true;
-      e.retryable = true;
-    }
-    throw e;
-  }
-  return data;
-}
-
 function nowOf(deps) {
   return deps.now ? deps.now() : new Date();
 }
@@ -282,32 +159,6 @@ export async function resolvePostMedia(post, deps) {
   return { kind, mime, attachmentId, size: Number(attachment.file_size ?? attachment.size ?? 0) || 0 };
 }
 
-function validateMediaForPlatform(platform, media, caption) {
-  if (platform === 'instagram') {
-    if (media.kind === 'none') throw new PublishError('MEDIA_REQUIRED', 'Instagram posts need an image or video.');
-    if (caption.length > IG_CAPTION_MAX) throw new PublishError('CAPTION_INVALID', `Instagram captions are limited to ${IG_CAPTION_MAX} characters.`);
-    if (media.kind === 'image') {
-      if (media.mime !== 'image/jpeg') throw new PublishError('MEDIA_INVALID', 'Instagram only accepts JPEG images. Convert the image to JPEG.');
-      if (media.size > IG_IMAGE_MAX) throw new PublishError('MEDIA_INVALID', 'Instagram images must be 8 MB or smaller.');
-    } else {
-      if (!VIDEO_MIMES.has(media.mime)) throw new PublishError('MEDIA_INVALID', 'Instagram videos must be MP4 or MOV.');
-      if (media.size > IG_VIDEO_MAX) throw new PublishError('MEDIA_INVALID', 'Instagram videos must be 300 MB or smaller.');
-    }
-    return;
-  }
-  // facebook
-  if (media.kind === 'none') {
-    if (!caption) throw new PublishError('POST_EMPTY', 'The post has no text or media to publish.');
-    return;
-  }
-  if (media.kind === 'image') {
-    if (!FB_IMAGE_MIMES.has(media.mime)) throw new PublishError('MEDIA_INVALID', 'Facebook photo posts accept JPEG, PNG or GIF images.');
-    if (media.size > FB_IMAGE_MAX) throw new PublishError('MEDIA_INVALID', 'Facebook images must be 10 MB or smaller.');
-  } else if (!VIDEO_MIMES.has(media.mime)) {
-    throw new PublishError('MEDIA_INVALID', 'Facebook videos must be MP4 or MOV.');
-  }
-}
-
 function mediaPublicUrl(media, deps) {
   try {
     return (deps.buildMediaUrl || buildPublicMediaUrl)({ attachmentId: media.attachmentId, mimeType: media.mime, now: nowOf(deps) });
@@ -317,109 +168,6 @@ function mediaPublicUrl(media, deps) {
     }
     throw err;
   }
-}
-
-/* -------------------------------------------------------------------------- */
-/* Platform publishers                                                        */
-/* -------------------------------------------------------------------------- */
-
-async function publishFacebookPage({ account, token, caption, media, title, deps }) {
-  if (account.account_type !== ACCOUNT_TYPES.FB_PAGE) {
-    throw new PublishError('ACCOUNT_NOT_PUBLISHABLE', 'Only a connected Facebook Page can publish. A personal Facebook login cannot.');
-  }
-  const pageId = account.platform_account_id;
-  if (!pageId) throw new PublishError('ACCOUNT_NOT_PUBLISHABLE', 'The Facebook Page id is missing. Reconnect the Page.');
-
-  if (media.kind === 'none') {
-    const d = await callMeta({ url: `${FB_GRAPH}/${encodeURIComponent(pageId)}/feed`, params: { message: caption }, token, deps });
-    if (!d?.id) throw new PublishError('META_INVALID_RESPONSE', 'Facebook did not return a post id.', { retryable: true, ambiguous: true });
-    return { externalId: String(d.id), url: `https://www.facebook.com/${d.id}` };
-  }
-  const fileUrl = mediaPublicUrl(media, deps);
-  if (media.kind === 'image') {
-    const d = await callMeta({ url: `${FB_GRAPH}/${encodeURIComponent(pageId)}/photos`, params: { url: fileUrl, caption, published: 'true' }, token, deps });
-    const id = d?.post_id || d?.id;
-    if (!id) throw new PublishError('META_INVALID_RESPONSE', 'Facebook did not return a photo post id.', { retryable: true, ambiguous: true });
-    return { externalId: String(id), url: `https://www.facebook.com/${id}` };
-  }
-  const d = await callMeta({
-    url: `${FB_GRAPH}/${encodeURIComponent(pageId)}/videos`,
-    params: { file_url: fileUrl, description: caption, title: title ? String(title).slice(0, 100) : undefined, published: 'true' },
-    token,
-    deps
-  });
-  if (!d?.id) throw new PublishError('META_INVALID_RESPONSE', 'Facebook did not return a video id.', { retryable: true, ambiguous: true });
-  // Video id is returned immediately; Facebook finishes transcoding asynchronously (best-effort URL).
-  return { externalId: String(d.id), url: `https://www.facebook.com/watch/?v=${d.id}` };
-}
-
-async function igContainerStatus({ containerId, token, deps }) {
-  const d = await callMeta({ url: `${IG_GRAPH}/${encodeURIComponent(containerId)}`, method: 'GET', params: { fields: 'status_code,status' }, token, deps });
-  return { statusCode: String(d.status_code || '').toUpperCase(), detail: d.status ? String(d.status).slice(0, 200) : null };
-}
-
-/**
- * Drives an Instagram container to a published media id. NEVER treats container creation as success.
- * Returns { published:true, externalId, url } or { processing:true, containerId } when Meta is still working.
- */
-async function runInstagram({ account, token, caption, media, existingContainerId, onContainer, deps }) {
-  if (account.platform !== 'instagram' || ![ACCOUNT_TYPES.IG_BUSINESS, ACCOUNT_TYPES.IG_CREATOR].includes(account.account_type)) {
-    throw new PublishError('ACCOUNT_NOT_PUBLISHABLE', 'Only a connected Instagram Business or Creator account can publish.');
-  }
-  const igId = account.platform_account_id;
-  if (!igId) throw new PublishError('ACCOUNT_NOT_PUBLISHABLE', 'The Instagram account id is missing. Reconnect the account.');
-
-  let containerId = existingContainerId || null;
-
-  if (containerId) {
-    // A container from an earlier attempt may already be done: never create a second one (prevents duplicates).
-    const st = await igContainerStatus({ containerId, token, deps });
-    if (st.statusCode === 'PUBLISHED') return { published: true, externalId: null, url: null, note: 'ALREADY_PUBLISHED' };
-    if (st.statusCode === 'ERROR' || st.statusCode === 'EXPIRED') containerId = null; // discard, start clean
-    else if (st.statusCode !== 'FINISHED' && st.statusCode !== 'IN_PROGRESS') containerId = null;
-  }
-
-  if (!containerId) {
-    const mediaUrl = mediaPublicUrl(media, deps);
-    const params = media.kind === 'image'
-      ? { image_url: mediaUrl, caption }
-      : { media_type: 'REELS', video_url: mediaUrl, caption };
-    const created = await callMeta({ url: `${IG_GRAPH}/${encodeURIComponent(igId)}/media`, params, token, deps });
-    if (!created?.id) throw new PublishError('META_INVALID_RESPONSE', 'Instagram did not return a container id.', { retryable: true });
-    containerId = String(created.id);
-    if (onContainer) await onContainer(containerId);
-  }
-
-  const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const interval = deps.pollIntervalMs ?? 3000;
-  const budget = deps.pollBudgetMs ?? 45_000;
-  let waited = 0;
-  for (;;) {
-    const st = await igContainerStatus({ containerId, token, deps });
-    if (st.statusCode === 'FINISHED') break;
-    if (st.statusCode === 'PUBLISHED') return { published: true, externalId: null, url: null, note: 'ALREADY_PUBLISHED' };
-    if (st.statusCode === 'ERROR') {
-      throw new PublishError('MEDIA_PROCESSING_FAILED', `Instagram could not process the media${st.detail ? ` (${sanitizeMetaMessage(st.detail, [token])})` : ''}.`, { retryable: false });
-    }
-    if (st.statusCode === 'EXPIRED') {
-      throw new PublishError('CONTAINER_EXPIRED', 'The Instagram media container expired. Retry to create a new one.', { retryable: true });
-    }
-    if (waited >= budget) return { processing: true, containerId };
-    await sleep(interval);
-    waited += interval;
-  }
-
-  const pub = await callMeta({ url: `${IG_GRAPH}/${encodeURIComponent(igId)}/media_publish`, params: { creation_id: containerId }, token, deps });
-  if (!pub?.id) throw new PublishError('META_INVALID_RESPONSE', 'Instagram did not return a published media id.', { retryable: true, ambiguous: true });
-  const mediaId = String(pub.id);
-  let permalink = null;
-  try {
-    const p = await callMeta({ url: `${IG_GRAPH}/${encodeURIComponent(mediaId)}`, method: 'GET', params: { fields: 'permalink' }, token, deps });
-    permalink = typeof p.permalink === 'string' && /^https:\/\//.test(p.permalink) ? p.permalink : null;
-  } catch {
-    // permalink is best-effort; the media id is the proof of publication
-  }
-  return { published: true, externalId: mediaId, url: permalink };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -519,11 +267,12 @@ async function writePublication(pool, row, fields, { fenced = false, expectedSta
  *    reconciliation pass checks the Page feed, otherwise an explicit user retry is required.
  */
 async function recoverInterrupted(pool, { postId, userId, now }) {
+  const retrySafe = sqlPlatformList(platformsWhere((a) => a.interruptedAttemptPolicy === 'retry'));
   await pool.query(
     `UPDATE social_post_publications
      SET status = 'FAILED', error_code = 'ATTEMPT_INTERRUPTED', claimed_until = NULL,
-         retryable = CASE WHEN platform = 'instagram' THEN 1 ELSE 0 END,
-         next_retry_at = CASE WHEN platform = 'instagram' THEN ? ELSE NULL END,
+         retryable = CASE WHEN platform IN (${retrySafe}) THEN 1 ELSE 0 END,
+         next_retry_at = CASE WHEN platform IN (${retrySafe}) THEN ? ELSE NULL END,
          error_message = 'A previous attempt was interrupted. Check the destination before retrying to avoid a duplicate.'
      WHERE post_id = ? AND user_id = ? AND status = 'PUBLISHING' AND claimed_until < ?`,
     [now, postId, userId, now]
@@ -607,11 +356,8 @@ async function requireSchema(pool) {
 async function ensureReadiness(pool, account, deps) {
   const stale = !account.readiness_checked_at || nowOf(deps).getTime() - new Date(account.readiness_checked_at).getTime() > READINESS_STALE_MS;
   if (!stale) return account;
-  const recheck = deps.recheckReadiness || (async (acc) => {
-    const cfg = getPlatformOAuthConfig(acc.platform);
-    if (!cfg || !cfg.clientId || !cfg.clientSecret) return null;
-    return checkAccountReadiness({ pool, cfg, account: acc });
-  });
+  const adapter = getPlatformAdapter(account.platform);
+  const recheck = deps.recheckReadiness || (async (acc) => (adapter?.refreshReadiness ? adapter.refreshReadiness({ pool, account: acc }) : null));
   try {
     await recheck(account);
   } catch {
@@ -622,9 +368,7 @@ async function ensureReadiness(pool, account, deps) {
 }
 
 function assertAccountReady(account, now) {
-  if (account.platform !== 'facebook' && account.platform !== 'instagram') {
-    throw new PublishError('PLATFORM_UNSUPPORTED', 'Only Facebook and Instagram accounts can be published to.');
-  }
+  const adapter = requirePlatformAdapter(account.platform);
   if (!account.oauth_connected || !account.access_token_encrypted) {
     throw new PublishError('ACCOUNT_NOT_READY', 'This account is not connected through OAuth. Connect it first.');
   }
@@ -638,25 +382,27 @@ function assertAccountReady(account, now) {
     const reasons = parseJson(account.readiness_json, null)?.reasons;
     throw new PublishError('ACCOUNT_NOT_READY', `This account is not publish-ready${Array.isArray(reasons) && reasons.length ? ` (${reasons.join(', ')})` : ''}. Run a readiness check.`);
   }
+  adapter.validateAccountReadiness(account);
 }
 
-async function executeOne({ pool, post, account, row, caption, media, deps, now }) {
+/** Runs one publication through its platform adapter. `resume` = advance an in-flight container instead of starting. */
+async function executeOne({ pool, post, account, row, caption, media, deps, now, resume = false }) {
+  const adapter = requirePlatformAdapter(account.platform);
   const token = decryptToken(account.access_token_encrypted);
-  const platform = account.platform;
-  validateMediaForPlatform(platform, media, caption);
-
-  if (platform === 'facebook') {
-    return { ...(await publishFacebookPage({ account, token, caption, media, title: post.title, deps })), published: true };
-  }
-  return runInstagram({
+  adapter.validateContent({ media, caption, post });
+  const ctx = {
     account,
     token,
     caption,
     media,
-    existingContainerId: row.container_id || null,
+    post,
+    row,
+    mediaUrl: (m) => mediaPublicUrl(m, deps),
     onContainer: (containerId) => writePublication(pool, row, { container_id: containerId }, { fenced: true }),
     deps
-  });
+  };
+  if (resume && adapter.supportsPolling) return adapter.pollStatus(ctx);
+  return adapter.publish(ctx);
 }
 
 async function persistOutcome(pool, row, account, outcome, now) {
@@ -690,11 +436,11 @@ async function persistFailure(pool, row, account, err, now) {
   let code = e.code;
   let message = e.safeMessage;
   let retryable = e.retryable;
-  const isFacebook = (account?.platform || row.platform) === 'facebook';
-  if (isFacebook && e.ambiguous) {
-    // Meta may have created the post. Never auto-retry; reconcile against the Page feed or require an explicit retry.
+  const adapter = getPlatformAdapter(account?.platform || row.platform);
+  if (adapter?.ambiguousWritePolicy === 'protect' && e.ambiguous) {
+    // The provider may have created the post and offers no idempotency key: never auto-retry; reconcile or require an explicit retry.
     code = 'ATTEMPT_AMBIGUOUS';
-    message = 'Facebook did not confirm whether the post was created. It will be checked against the Page; retry manually only if it is missing.';
+    message = adapter.ambiguousMessage || 'The provider did not confirm whether the post was created. Check the destination before retrying.';
     retryable = false;
   }
   let nextRetryAt = null;
@@ -760,7 +506,7 @@ export async function publishPost({ pool = getPool(), userId, postId, accountIds
     if (auto) targetIds = [...new Set([...extractTargetIds(post.target_accounts_json), ...targetIds])];
   }
   if (targetIds.length === 0) {
-    throw new PublishError('NO_TARGET_ACCOUNTS', 'Select at least one Facebook Page or Instagram account to publish to.');
+    throw new PublishError('NO_TARGET_ACCOUNTS', `Select at least one connected account to publish to (${supportedPlatforms().join(', ')}).`);
   }
   if (targetIds.length > 10) {
     throw new PublishError('TOO_MANY_TARGETS', 'Select at most 10 accounts per publish request.');
@@ -834,7 +580,7 @@ export async function publishPost({ pool = getPool(), userId, postId, accountIds
   return { postId, postStatus: summary.postStatus, results: outcomes, publications: summary.results };
 }
 
-/** Advances Instagram containers that were still processing when the original request returned. */
+/** Advances in-flight publications (e.g. Instagram containers) that were still processing when the original request returned. */
 export async function refreshProcessing({ pool = getPool(), userId, postId, deps = {} }) {
   const cap = await requireSchema(pool);
   const post = await loadAuthorizedPost(pool, { postId, userId, forPublish: true });
@@ -866,7 +612,7 @@ export async function refreshProcessing({ pool = getPool(), userId, postId, deps
       assertAccountReady(account, now);
       if (!media) media = await resolvePostMedia(post, deps);
       const caption = String(post.content || post.title || '').trim();
-      const outcome = await executeOne({ pool, post, account, row, caption, media, deps: { ...deps, pollBudgetMs: 0 }, now });
+      const outcome = await executeOne({ pool, post, account, row, caption, media, deps, now, resume: true });
       await persistOutcome(pool, row, account, outcome, now);
     } catch (err) {
       await persistFailure(pool, row, account, err, now);
@@ -898,44 +644,31 @@ export async function getPublication({ pool = getPool(), userId, publicationId }
 }
 
 /**
- * Facebook has no idempotency key. After an interrupted/ambiguous attempt, look for the post on the Page before anyone
- * retries. A match (same text, created at/after the attempt) is recorded as PUBLISHED. No match leaves the row FAILED with
- * OUTCOME_UNKNOWN: it is never auto-retried, a user must confirm with an explicit retry.
- * LIMITATION: matching is by identical text + time window against /{page-id}/feed (recent 25). Edited text, identical repeated text, or a feed read that needs permissions we may not hold all end as OUTCOME_UNKNOWN (never an automatic resend).
+ * Providers without an idempotency key (policy 'protect', e.g. Facebook) can leave an unclear outcome after an interrupted or
+ * ambiguous attempt. Ask the adapter whether the post exists before anyone retries. A match is recorded as PUBLISHED. No match
+ * leaves the row FAILED with OUTCOME_UNKNOWN: never auto-retried, a user must confirm with an explicit retry. If the provider
+ * cannot be read, that is recorded ONCE (no endless polling) and the row stays protected.
  */
-export async function reconcileFacebookPublication({ pool = getPool(), row, post, deps = {} }) {
+export async function reconcilePublication({ pool = getPool(), row, post, deps = {} }) {
   const now = nowOf(deps);
+  const adapter = getPlatformAdapter(row.platform);
+  if (!adapter?.supportsReconcile) return { reconciled: false, reason: 'RECONCILE_NOT_SUPPORTED' };
   const [accRows] = await pool.query('SELECT * FROM social_accounts WHERE id = ? AND user_id = ?', [row.account_id, row.user_id]);
   const account = accRows[0];
-  if (!account || account.account_type !== ACCOUNT_TYPES.FB_PAGE || !account.access_token_encrypted) return { reconciled: false, reason: 'ACCOUNT_UNAVAILABLE' };
+  if (!account || !adapter.publishableAccountTypes.includes(account.account_type) || !account.access_token_encrypted) return { reconciled: false, reason: 'ACCOUNT_UNAVAILABLE' };
   const caption = String(post.content || post.title || '').trim();
   const since = row.last_attempt_at ? new Date(row.last_attempt_at).getTime() - 2 * 60 * 1000 : 0;
   const until = row.last_attempt_at ? new Date(row.last_attempt_at).getTime() + 15 * 60 * 1000 : now.getTime();
+  const msgs = adapter.reconcileMessages || {};
   try {
     const token = decryptToken(account.access_token_encrypted);
-    // Documented edge: GET /{page-id}/feed (Meta Page Feed reference). It also lists visitor posts and may include unpublished
-    // posts, so results are filtered to is_published !== false and (when reported) authored by the Page itself.
-    const data = await callMeta({
-      url: `${FB_GRAPH}/${encodeURIComponent(account.platform_account_id)}/feed`,
-      method: 'GET',
-      params: { fields: 'id,message,created_time,is_published,from', limit: 25 },
-      token,
-      deps
-    });
-    const match = (data.data || [])
-      .filter((p) => {
-        if (!p || !p.id || p.is_published === false) return false;
-        if (p.from?.id && String(p.from.id) !== String(account.platform_account_id)) return false;
-        const createdMs = new Date(p.created_time).getTime();
-        return createdMs >= since && createdMs <= until && String(p.message || '').trim() === caption;
-      })
-      .sort((a, b) => new Date(a.created_time) - new Date(b.created_time))[0];
-    if (match) {
+    const found = await adapter.reconcile({ account, token, caption, window: { sinceMs: since, untilMs: until }, deps });
+    if (found) {
       await writePublication(pool, row, {
         status: PUB_STATUS.PUBLISHED,
-        external_post_id: String(match.id),
-        external_post_url: `https://www.facebook.com/${match.id}`,
-        published_at: new Date(match.created_time),
+        external_post_id: found.externalId,
+        external_post_url: found.url || null,
+        published_at: found.publishedAt || now,
         claimed_until: null,
         error_code: null,
         error_message: null,
@@ -947,23 +680,29 @@ export async function reconcileFacebookPublication({ pool = getPool(), row, post
     await writePublication(pool, row, {
       status: PUB_STATUS.FAILED,
       error_code: 'OUTCOME_UNKNOWN',
-      error_message: 'No matching post was found on the Facebook Page. If it is still missing, retry manually.'.slice(0, 490),
+      error_message: String(msgs.notFound || 'No matching post was found at the destination. If it is still missing, retry manually.').slice(0, 490),
       retryable: 0,
       next_retry_at: null
     }, { expectedStatuses: ['FAILED'] });
     return { reconciled: true, found: false };
   } catch {
-    // Reading the feed needs pages_read_engagement (+ pages_read_user_content per Meta docs); if it is unavailable we cannot
-    // verify. Record that ONCE (so we do not poll forever) and keep the row protected: still not retryable automatically.
     await writePublication(pool, row, {
       status: PUB_STATUS.FAILED,
       error_code: 'OUTCOME_UNKNOWN',
-      error_message: 'Could not verify on Facebook whether this was posted. Check the Page, then retry manually only if it is missing.',
+      error_message: String(msgs.unverified || 'Could not verify at the destination whether this was posted. Check it, then retry manually only if it is missing.').slice(0, 490),
       retryable: 0,
       next_retry_at: null
     }, { expectedStatuses: ['FAILED'] }).catch(() => {});
     return { reconciled: true, found: false, unverified: true };
   }
+}
+
+/** Backwards-compatible name (Facebook was the first adapter with reconciliation). */
+export const reconcileFacebookPublication = reconcilePublication;
+
+/** SQL fragment: platforms whose adapter can reconcile (used by the auto-publisher's scan). */
+export function reconcilablePlatformsSql() {
+  return sqlPlatformList(platformsWhere((a) => a.supportsReconcile));
 }
 
 /** Marks never-published work of a post that is no longer eligible (unapproved / cancelled) so it is not polled forever. */
@@ -1013,7 +752,7 @@ export async function resetPublicationsAfterEdit({ pool = getPool(), postId, con
       result.removed += 1;
       continue;
     }
-    const isFbUnknown = r.platform === 'facebook' && r.status === PUB_STATUS.FAILED && FB_AMBIGUOUS_CODES.includes(r.error_code);
+    const isFbUnknown = getPlatformAdapter(r.platform)?.interruptedAttemptPolicy === 'protect' && r.status === PUB_STATUS.FAILED && FB_AMBIGUOUS_CODES.includes(r.error_code);
     const eligible = ((r.status === PUB_STATUS.FAILED || r.status === PUB_STATUS.PUBLISHING) && (!isFbUnknown || contentChanged))
       || (r.status === PUB_STATUS.PROCESSING && contentChanged);
     if (!eligible) {

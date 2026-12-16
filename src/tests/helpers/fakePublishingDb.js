@@ -113,8 +113,9 @@ export function makeDb({ metaCap = true, pubTable = true, postCols = true } = {}
     if (text === 'SELECT * FROM social_post_publications WHERE id = ?') return [db.pubs.filter((p) => p.id === params[0]).map((r) => ({ ...r }))];
 
     // ---- Phase 3 selection queries ----
-    if (text.startsWith("SELECT * FROM social_post_publications WHERE platform = 'facebook' AND status = 'FAILED' AND error_code IN")) {
-      return [db.pubs.filter((p) => p.platform === 'facebook' && p.status === 'FAILED' && ['ATTEMPT_INTERRUPTED', 'ATTEMPT_AMBIGUOUS'].includes(p.error_code))
+    if (text.startsWith('SELECT * FROM social_post_publications WHERE platform IN (') && text.includes("status = 'FAILED' AND error_code IN")) {
+      const listed = [...text.matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]).filter((v) => !v.startsWith('ATTEMPT') && v !== 'FAILED');
+      return [db.pubs.filter((p) => listed.includes(p.platform) && p.status === 'FAILED' && ['ATTEMPT_INTERRUPTED', 'ATTEMPT_AMBIGUOUS'].includes(p.error_code))
         .slice(0, params[0]).map((r) => ({ ...r }))];
     }
     const postDue = (p, strictLt) => String(p.status).toUpperCase() === 'SCHEDULED' && p.approval_status === 'APPROVED' && !p.cancelled_at

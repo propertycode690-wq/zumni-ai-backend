@@ -39,10 +39,11 @@ import {
 } from '../services/social/socialSchedulerService.js';
 import crypto from 'crypto';
 import { getPublishingSchemaCapability, resetPublicationsAfterEdit } from '../services/social/socialPublisherService.js';
+import { hasPlatformAdapter } from '../services/social/platformAdapterRegistry.js';
 
 /**
  * Persists the Facebook/Instagram accounts a post should be auto-published to (Phase 3).
- * Only accounts owned by the user and on facebook/instagram are kept; anything else is silently dropped.
+ * Only accounts owned by the user on a platform with a publishing adapter are kept; anything else is silently dropped.
  * No-op until the publishing migration is applied.
  */
 export async function persistPostTargets(pool, { postId, userId, targetAccountIds }) {
@@ -54,7 +55,7 @@ export async function persistPostTargets(pool, { postId, userId, targetAccountId
     const clean = {};
     for (const [platform, value] of Object.entries(raw)) {
       const key = String(platform).toLowerCase();
-      if (key !== 'facebook' && key !== 'instagram') continue;
+      if (!hasPlatformAdapter(key)) continue;
       const ids = [...new Set((Array.isArray(value) ? value : [value]).filter((v) => typeof v === 'string' && v && v.length <= 64))].slice(0, 5);
       const owned = [];
       for (const id of ids) {
