@@ -98,12 +98,21 @@ export async function authMiddleware(req, res, next) {
         const prisma = getPrisma();
         const userFound = await prisma.users.findUnique({
           where: { id: decoded.id },
-          select: { id: true, role: true, plan_badge: true }
+          select: { id: true, role: true, plan_badge: true, token_version: true }
         });
         if (!userFound) {
           return res.status(401).json({
             success: false,
             error: 'User account no longer exists. Please sign in again.'
+          });
+        }
+        const currentTokenVersion = Number(userFound.token_version ?? 0);
+        const tokenVersion = typeof decoded.tokenVersion === 'number' ? decoded.tokenVersion : 0;
+        if (tokenVersion !== currentTokenVersion) {
+          return res.status(401).json({
+            success: false,
+            code: 'TOKEN_REVOKED',
+            error: 'Session has been revoked. Please sign in again.'
           });
         }
         userRow = userFound;

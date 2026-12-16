@@ -1190,6 +1190,7 @@ model users {
   avatar_initials           String?                     @default("AM") @db.VarChar(10)
   plan_badge                String?                     @default("Workspace Member") @db.VarChar(50)
   role                      users_role                  @default(USER)
+  token_version             Int                         @default(0)
   created_at                DateTime                    @default(now()) @db.Timestamp(0)
   ad_campaigns              ad_campaigns[]
   conversations             conversations[]
